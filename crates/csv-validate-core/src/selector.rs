@@ -124,13 +124,13 @@ pub fn resolve_specifications_directory(preferred_path: Option<&Path>) -> PathBu
     if let Some(p) = preferred_path
         && p.is_dir()
     {
-        return fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        return std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     }
 
     if let Some(env_dir) = std::env::var_os(SPEC_DIR_ENV) {
         let p = PathBuf::from(env_dir);
         if p.is_dir() {
-            return fs::canonicalize(&p).unwrap_or(p);
+            return std::path::absolute(&p).unwrap_or(p);
         }
     }
 
