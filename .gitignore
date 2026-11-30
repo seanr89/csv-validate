@@ -408,3 +408,4 @@ FodyWeavers.xsd
 # Rust / Cargo
 **/target/
 client/dist/
+dist/

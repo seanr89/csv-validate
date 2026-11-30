@@ -11,19 +11,19 @@ build: ## Build the validator
 
 build-client: ## Build the Rust desktop client
 	@echo "Building Rust client"
-	@cargo build --manifest-path ./client/Cargo.toml
+	@cargo build -p csv-validate-gui
 
-run-client: build ## Build validator and run the Rust desktop client
+run-client: ## Run the Rust desktop client
 	@echo "Running Rust client"
-	@cargo run --manifest-path ./client/Cargo.toml
+	@cargo run -p csv-validate-gui
 
-test-client: build ## Run Rust client tests (including integration tests)
+test-client: ## Run Rust client tests (including integration tests)
 	@echo "Running Rust client tests"
-	@cargo test --manifest-path ./client/Cargo.toml
+	@cargo test -p csv-validate-gui
 
 bundle-macos: ## Create a standalone macOS .app bundle
 	@echo "Bundling macOS application"
-	@./client/scripts/bundle-macos.sh
+	@./scripts/bundle-macos.sh
 
 release: ## Build the release version
 	@echo "Building validator"

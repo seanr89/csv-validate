@@ -1,27 +1,19 @@
 use std::path::PathBuf;
 
-use csv_validate_client::engine::Engine;
+use csv_validate_gui::engine::Engine;
 
 fn find_repo_root() -> PathBuf {
-    let mut dir = std::env::current_dir().expect("cwd");
-    while !dir.join("csv-validate.sln").is_file() {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    while !dir.join("csv-validate.sln").is_file() && !dir.join("Cargo.toml").is_file()
+        || !dir.join("files").is_dir()
+    {
         dir = dir.parent().expect("repo root").to_path_buf();
     }
     dir
 }
 
 #[test]
-fn engine_can_discover_and_list_specs() {
-    let root = find_repo_root();
-    let validator_bin = root.join("validator/bin/Debug/net10.0/validator");
-    if !validator_bin.is_file() {
-        eprintln!(
-            "Skipping integration test: validator binary not yet compiled at {}",
-            validator_bin.display()
-        );
-        return;
-    }
-
+fn engine_can_discover_and_list_specs_in_process() {
     let engine = Engine::discover().expect("engine discovery should succeed");
     let specs = engine.list_specs().expect("list_specs should succeed");
     assert!(!specs.specs.is_empty(), "Specs should not be empty");
@@ -29,46 +21,46 @@ fn engine_can_discover_and_list_specs() {
     let types: Vec<&str> = specs.specs.iter().map(|s| s.file_type.as_str()).collect();
     assert!(
         types.contains(&"account"),
-        "Expected 'account' spec in {types:?}"
+        "Expected 'account' in {types:?}"
     );
     assert!(
         types.contains(&"transactions"),
-        "Expected 'transactions' spec in {types:?}"
+        "Expected 'transactions' in {types:?}"
+    );
+    assert!(types.contains(&"card"), "Expected 'card' in {types:?}");
+    assert!(
+        types.contains(&"customer"),
+        "Expected 'customer' in {types:?}"
     );
 }
 
 #[test]
-fn engine_can_validate_real_account_csv() {
+fn engine_can_validate_real_account_and_transactions_csv() {
     let root = find_repo_root();
-    let validator_bin = root.join("validator/bin/Debug/net10.0/validator");
-    let account_csv = root.join("files/account.csv");
-    if !validator_bin.is_file() || !account_csv.is_file() {
-        eprintln!("Skipping integration test: required files missing");
-        return;
-    }
-
     let engine = Engine::discover().expect("engine discovery should succeed");
+
+    let account_csv = root.join("files/account.csv");
     let report = engine
         .validate("account", &account_csv)
-        .expect("validate should succeed");
-
+        .expect("validate account should succeed");
     assert!(report.success);
     assert_eq!(report.spec.as_deref(), Some("account"));
     let stats = report.stats.expect("stats present");
     assert_eq!(stats.invalid_lines, 0);
-    assert!(stats.valid_lines > 0);
+    assert_eq!(stats.valid_lines, 6);
     assert!(stats.header_valid);
+
+    let tx_csv = root.join("files/transactions.csv");
+    let tx_report = engine
+        .validate("transactions", &tx_csv)
+        .expect("validate transactions should succeed");
+    let tx_stats = tx_report.stats.expect("tx stats present");
+    assert_eq!(tx_stats.invalid_lines, 0);
+    assert_eq!(tx_stats.valid_lines, 4001);
 }
 
 #[test]
 fn engine_can_validate_and_report_errors_on_invalid_data() {
-    let root = find_repo_root();
-    let validator_bin = root.join("validator/bin/Debug/net10.0/validator");
-    if !validator_bin.is_file() {
-        eprintln!("Skipping integration test: validator binary missing");
-        return;
-    }
-
     let temp = tempfile::tempdir().expect("tempdir");
     let corrupt_csv = temp.path().join("corrupt_account.csv");
     let content = "\
@@ -80,13 +72,13 @@ AccountId|CustomerId|AccountType|AccountStatus|OpenDate|Currency|Balance\n\
     let engine = Engine::discover().expect("engine discovery should succeed");
     let report = engine
         .validate("account", &corrupt_csv)
-        .expect("validate should parse output");
+        .expect("validate should return report");
 
     assert!(report.success);
     let stats = report.stats.expect("stats present");
     assert_eq!(stats.invalid_lines, 1);
-    assert_eq!(stats.valid_lines, 2); // header + 1 valid line
-    assert_eq!(stats.field_errors, 2); // InvalidType and not_a_number
+    assert_eq!(stats.valid_lines, 2);
+    assert_eq!(stats.field_errors, 2);
     assert!(stats.errors_by_field.contains_key("AccountType"));
     assert!(stats.errors_by_field.contains_key("Balance"));
 }

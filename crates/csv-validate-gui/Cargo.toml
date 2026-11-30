@@ -1,0 +1,22 @@
+[package]
+name = "csv-validate-gui"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "csv-validate-gui"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+csv-validate-core = { path = "../csv-validate-core" }
+eframe.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

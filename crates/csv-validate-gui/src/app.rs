@@ -1,4 +1,4 @@
-//! egui/eframe user interface for the csv-validate desktop client.
+//! egui/eframe user interface for the `csv-validate` desktop client.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -9,10 +9,10 @@ use eframe::egui::{
     Modifiers, Order, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 
-use csv_validate_client::engine::Engine;
-use csv_validate_client::inspector::{self, ErrorFilter, ErrorRow};
-use csv_validate_client::model::{SpecDescriptor, ValidationReport};
-use csv_validate_client::{export, format_bytes, format_count, guess_spec};
+use csv_validate_gui::engine::Engine;
+use csv_validate_gui::inspector::{self, ErrorFilter, ErrorRow};
+use csv_validate_gui::model::{ReportStats, SpecDescriptor, ValidationReport};
+use csv_validate_gui::{export, format_bytes, format_count, guess_spec};
 
 const GREEN: Color32 = Color32::from_rgb(46, 160, 67);
 const RED: Color32 = Color32::from_rgb(218, 54, 51);
@@ -342,11 +342,11 @@ impl ClientApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match &self.engine {
                     Ok(engine) => {
-                        ui.label(RichText::new("● Engine ready").color(GREEN))
+                        ui.label(RichText::new("● Native engine ready").color(GREEN))
                             .on_hover_text(engine.describe());
                     }
                     Err(err) => {
-                        ui.label(RichText::new("● Engine missing").color(RED))
+                        ui.label(RichText::new("● Specs missing").color(RED))
                             .on_hover_text(err.as_str());
                     }
                 }
@@ -529,7 +529,6 @@ impl ClientApp {
         });
         ui.separator();
 
-        // Clone the report pointer out of self to satisfy the borrow checker for &mut self below.
         let report: ValidationReport = (**report).clone();
         match self.tab {
             Tab::Summary => self.summary_view(ui, &report, elapsed),
@@ -644,7 +643,7 @@ impl ClientApp {
                         "Engine time",
                         &format!("{} ms", format_count(report.duration_ms)),
                         None,
-                        Some("Time spent by the .NET validation engine"),
+                        Some("Time spent validating records in the native Rust engine"),
                     );
                     stat_card(
                         ui,
@@ -655,12 +654,17 @@ impl ClientApp {
                         None,
                         Some("Processing speed in data rows per second"),
                     );
+                    let round_trip_label = if elapsed.as_secs_f64() < 1.0 {
+                        format!("{:.1} ms", elapsed.as_secs_f64() * 1000.0)
+                    } else {
+                        format!("{:.2} s", elapsed.as_secs_f32())
+                    };
                     stat_card(
                         ui,
                         "Round trip",
-                        &format!("{:.2} s", elapsed.as_secs_f32()),
+                        &round_trip_label,
                         None,
-                        Some("Total client execution time (process spawn, IPC, JSON parse)"),
+                        Some("End-to-end validation time including background worker dispatch"),
                     );
                 });
 
@@ -739,7 +743,6 @@ impl ClientApp {
 
     fn errors_view(&mut self, ui: &mut egui::Ui, report: &ValidationReport) {
         self.inspector.refresh(report);
-        // Use the spec the report was produced with (the picker may have changed since).
         let spec = report
             .spec
             .as_ref()
@@ -751,7 +754,6 @@ impl ClientApp {
             .cloned();
         let insp = &mut self.inspector;
 
-        // Filter bar
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut insp.filter.text)
@@ -803,7 +805,6 @@ impl ClientApp {
         );
         ui.add_space(4.0);
 
-        // Details panel for the selected row (drill-down into the full line).
         if let Some(row) = insp.selected.and_then(|i| insp.rows.get(i)).cloned() {
             egui::Panel::bottom("row_details")
                 .resizable(true)
@@ -992,7 +993,7 @@ fn empty_state(ui: &mut egui::Ui, title: &str, subtitle: &str, color: Color32) {
 }
 
 /// Number of invalid *data* lines (excludes an invalid header line).
-fn data_invalid(stats: &csv_validate_client::model::ReportStats) -> u64 {
+fn data_invalid(stats: &ReportStats) -> u64 {
     let header_invalid = u64::from(!stats.header_valid && stats.total_lines > stats.data_lines);
     stats.invalid_lines.saturating_sub(header_invalid)
 }
@@ -1058,7 +1059,7 @@ fn table_row(
         visuals.selection.bg_fill
     } else if response.hovered() {
         visuals.widgets.hovered.weak_bg_fill
-    } else if stripe % 2 == 1 {
+    } else if !stripe.is_multiple_of(2) {
         visuals.faint_bg_color
     } else {
         Color32::TRANSPARENT

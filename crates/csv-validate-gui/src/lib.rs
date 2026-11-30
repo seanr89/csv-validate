@@ -1,12 +1,13 @@
-//! Core (UI-independent) logic for the csv-validate desktop client.
+//! Core (UI-independent) logic for the `csv-validate` desktop GUI client.
 //!
-//! The GUI in `main.rs`/`app.rs` is a thin layer over these modules so that the
-//! engine bridge, report model, inspector filtering and exports are unit-testable.
+//! Re-exports the canonical domain models from [`csv_validate_core::models`] and provides
+//! the in-process validation engine, inspector filtering, and CSV/JSON export helpers.
+
+pub use csv_validate_core::models as model;
 
 pub mod engine;
 pub mod export;
 pub mod inspector;
-pub mod model;
 
 /// Format a byte count for display (e.g. `1.5 MB`).
 pub fn format_bytes(bytes: u64) -> String {
