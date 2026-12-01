@@ -1,73 +1,93 @@
 # csv-validate
-tooling to test csv file parsing and validation via a .json specification format
+
+High-performance, pure-Rust tooling to validate delimited files (CSV, TSV, pipe-delimited) against declarative JSON specifications.
 
 ## Status Badges (Actions)
-[![.NET Build & Test](https://github.com/seanr89/csv-validate/actions/workflows/build.yml/badge.svg)](https://github.com/seanr89/csv-validate/actions/workflows/build.yml)
+[![Build & Test](https://github.com/seanr89/csv-validate/actions/workflows/build.yml/badge.svg)](https://github.com/seanr89/csv-validate/actions/workflows/build.yml)
 
-
+---
 
 ## About
-This project is a .NET console application that validates CSV files against a JSON specification. It checks for header integrity, data type correctness, and other configurable rules.
+`csv-validate` is a 100% native Rust Cargo workspace (`csv-validate-core`, `csv-validate-cli`, and `csv-validate-gui`) that validates delimited files against JSON specifications (`specifications/*.json`). It verifies header integrity, column counts, nullable vs. required constraints, length bounds, allowed enum values, and culture-invariant data types (`int`, `string`, `bool`, `date`, `datetime`, `double`, and exact `decimal`).
+
+---
+
+## Workspace Crates
+
+| Crate | Purpose |
+| :--- | :--- |
+| `crates/csv-validate-core` | Pure-Rust validation engine, `.NET`-compatible date/time format parser, extensible `FieldRule` pipeline, specification loader, report models, and CSV/JSON writers |
+| `crates/csv-validate-cli` | CLI binary (`csv-validate`) supporting both headless JSON reporting and an interactive terminal workflow |
+| `crates/csv-validate-gui` | Cross-platform desktop `egui`/`eframe` GUI (`csv-validate-gui`) calling `csv-validate-core` directly in-process |
+
+---
 
 ## Build and Run Instructions
 
-### 1. Interactive Console Application (.NET 10)
+### 1. Interactive Terminal CLI
 ```bash
-make build
-cd validator && dotnet run
+make run
+# Or directly:
+cargo run -p csv-validate-cli
 ```
 
-### 2. Headless CLI Engine (.NET 10)
-The validator can be invoked non-interactively to emit structured JSON reports:
+### 2. Headless CLI Engine
+Run non-interactively to emit `schemaVersion: 1` JSON payloads to `stdout` (or `--output`):
 ```bash
 # List available specifications
-validator --list-specs
+cargo run -p csv-validate-cli -- --list-specs
 
 # Validate a file and emit JSON to stdout
-validator --spec account --file files/account.csv
+cargo run -p csv-validate-cli -- --spec account --file files/account.csv
 
 # Output to a specific JSON file
-validator --spec account --file files/account.csv --output report.json
+cargo run -p csv-validate-cli -- --spec account --file files/account.csv --output report.json
 ```
+Exit codes: `0` = all lines valid, `1` = validation errors found, `2` = usage or runtime error.
 
-### 3. Desktop Frontend Client (Rust / egui)
-A native, cross-platform GUI client featuring file drag-and-drop, interactive specification selection, summary statistics, line error drill-down, and CSV/JSON report exports:
+### 3. Desktop Frontend Client (`egui` / `eframe`)
+Native cross-platform GUI with drag-and-drop, specification picker, summary dashboard, interactive error inspector, and CSV/JSON exports:
 ```bash
-# Run the client in development (auto-discovers validator engine)
-make run-client
-
-# Or run cargo directly
-cargo run --manifest-path client/Cargo.toml
+make run-gui
+# Or directly:
+cargo run -p csv-validate-gui
 ```
 
-### 4. Standalone macOS Bundle (.app / DMG)
-Packages a self-contained `.app` bundle embedding the .NET validation engine inside `Contents/Resources/engine` with ad-hoc signing (no external .NET runtime required on the user's Mac):
+### 4. Standalone macOS Bundle (`.app` / `.dmg`)
+Packages a self-contained universal or host-architecture `.app` bundle embedding `specifications/*.json` inside `Contents/Resources/specifications` with ad-hoc signing and zero external runtime dependencies:
 ```bash
 make bundle-macos
-# Generated at client/dist/CSV Validate.app
+# Or build a universal .app + .dmg:
+./scripts/bundle-macos.sh --arch universal --dmg
+# Generated at dist/CSV Validate.app
 ```
 
-## Testing & Quality Assurance
+---
+
+## Testing, Linting & Coverage
+
 ```bash
-# Run all test suites (.NET 10 unit tests + Rust client unit and integration tests)
-make all-tests
+# Build all crates
+make build
 
-# Run only .NET unit tests
-make run-tests
+# Run all unit and integration tests across the workspace
+make test
 
-# Run only Rust client tests
-make test-client
+# Check rustfmt and clippy (-D warnings)
+make lint
+
+# Collect HTML coverage via cargo-llvm-cov
+make coverage
+./scripts/openreport.sh
 ```
+
+---
 
 ## Specifications
-This project uses JSON files to define the validation rules for different CSV file types. The following specification files are available:
-- `validator/Specifications/Account_Spec.json`
-- `validator/Specifications/Card_Spec.json`
-- `validator/Specifications/Customer_Spec.json`
-- `validator/Specifications/Transaction_Spec.json`
+JSON specifications live in `specifications/`:
+- `specifications/Account_Spec.json`
+- `specifications/Card_Spec.json`
+- `specifications/Customer_Spec.json`
+- `specifications/Transaction_Spec.json`
 
-## Scripts
-The `scripts` directory contains helper scripts for development and reporting:
-- `test-and-report.sh`: This script runs the test suite, collects code coverage data, and generates an HTML report. It then automatically opens the report in Google Chrome.
-- `openreport.sh`: A convenience script to quickly open the latest code coverage report in Google Chrome without re-running the tests.
-
+Override the discovery directory via `--spec-dir <dir>` (CLI) or `CSV_VALIDATE_SPEC_DIR`.

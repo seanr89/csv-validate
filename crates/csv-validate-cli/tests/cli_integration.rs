@@ -1,0 +1,286 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_csv-validate")
+}
+
+fn find_repo_root() -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    while !(dir.join("Cargo.toml").is_file() && dir.join("specifications").is_dir()) {
+        dir = dir
+            .parent()
+            .expect("repository root with Cargo.toml and specifications/")
+            .to_path_buf();
+    }
+    dir
+}
+
+fn specs_dir() -> PathBuf {
+    find_repo_root().join("specifications")
+}
+
+fn write_account_file(dir: &Path, rows: &[&str]) -> PathBuf {
+    let path = dir.join("account.csv");
+    let mut lines =
+        vec!["AccountId|CustomerId|AccountType|AccountStatus|OpenDate|Currency|Balance"];
+    lines.extend_from_slice(rows);
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path
+}
+
+#[test]
+fn list_specs_emits_camel_case_specs_with_columns() {
+    let out = Command::new(bin())
+        .arg("--list-specs")
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["schemaVersion"], 1);
+    let specs = json["specs"].as_array().unwrap();
+    let account = specs
+        .iter()
+        .find(|s| s["fileType"] == "account")
+        .expect("account spec present");
+    assert_eq!(account["delimiter"], "|");
+    assert_eq!(account["headerLine"], true);
+    assert_eq!(account["columns"][0]["name"], "AccountId");
+}
+
+#[test]
+fn validate_valid_file_returns_exit_zero_and_full_stats() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write_account_file(
+        temp.path(),
+        &[
+            "68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|1250.50",
+        ],
+    );
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json["spec"], "account");
+    assert_eq!(json["stats"]["totalLines"], 2);
+    assert_eq!(json["stats"]["dataLines"], 1);
+    assert_eq!(json["stats"]["invalidLines"], 0);
+    assert_eq!(json["stats"]["passRate"], 100.0);
+    assert_eq!(json["stats"]["headerValid"], true);
+    assert_eq!(json["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(json["summary"]["fileName"], "account.csv");
+}
+
+#[test]
+fn validate_invalid_rows_returns_exit_one_with_field_breakdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write_account_file(
+        temp.path(),
+        &[
+            "68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|1250.50",
+            "016c87fb-b2a1-ee94-74f2-adcc00448470|62379857-f545-808c-acd5-62d7130423f2|Current|Active|2024-02-20|GBP|not-a-number",
+        ],
+    );
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json["stats"]["invalidLines"], 1);
+    assert_eq!(json["stats"]["passRate"], 50.0);
+    assert_eq!(json["stats"]["errorsByField"]["Balance"], 1);
+
+    let bad_line = json["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["valid"] == false)
+        .unwrap();
+    assert_eq!(bad_line["lineCount"], 3);
+    let bad_record = bad_line["recordResults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["valid"] == false)
+        .unwrap();
+    assert_eq!(bad_record["fieldIndex"], 6);
+    assert_eq!(bad_record["fieldName"], "Balance");
+    assert_eq!(bad_record["key"], "not-a-number");
+}
+
+#[test]
+fn validate_unknown_spec_returns_exit_two_and_error_payload() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write_account_file(temp.path(), &[]);
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("nope")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], false);
+    let err = json["error"].as_str().unwrap();
+    assert!(err.contains("Unknown specification 'nope'"), "{err}");
+    assert!(err.contains("account"), "{err}");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Unknown specification"), "{stderr}");
+}
+
+#[test]
+fn validate_missing_file_returns_exit_two_and_error_payload() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing.csv");
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&missing)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], false);
+    let err = json["error"].as_str().unwrap();
+    assert!(err.contains("File not found"), "{err}");
+}
+
+#[test]
+fn validate_with_output_path_writes_json_file_and_leaves_stdout_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write_account_file(
+        temp.path(),
+        &[
+            "68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|1250.50",
+        ],
+    );
+    let out_path = temp.path().join("nested/report.json");
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .arg("--output")
+        .arg(&out_path)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty(), "expected empty stdout");
+    assert!(out_path.is_file());
+    let json: Value = serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).unwrap();
+    assert_eq!(json["success"], true);
+}
+
+#[test]
+fn usage_error_returns_exit_two_and_prints_usage_to_stderr() {
+    let out = Command::new(bin())
+        .arg("--output")
+        .arg("x.json")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Headless usage"), "{stderr}");
+}
+
+#[test]
+fn help_and_version_flags_exit_zero() {
+    for flag in ["--help", "--version"] {
+        let out = Command::new(bin()).arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "flag {flag}");
+        assert!(
+            !out.stdout.is_empty(),
+            "flag {flag} stdout should not be empty"
+        );
+    }
+
+    let headless_help = Command::new(bin()).arg("--help-headless").output().unwrap();
+    assert_eq!(headless_help.status.code(), Some(0));
+    assert!(headless_help.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&headless_help.stderr);
+    assert!(stderr.contains("Headless usage"), "{stderr}");
+}
+
+#[test]
+fn end_to_end_real_transactions_csv_succeeds() {
+    let root = find_repo_root();
+    let csv = root.join("files/transactions.csv");
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("transactions")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json["stats"]["totalLines"], 4001);
+    assert_eq!(json["stats"]["dataLines"], 4000);
+    assert_eq!(json["stats"]["invalidLines"], 0);
+    assert_eq!(json["stats"]["passRate"], 100.0);
+}
+
+#[test]
+fn missing_required_flag_emits_json_error_and_exit_two() {
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], false);
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("Missing required argument '--file <path>'")
+    );
+}

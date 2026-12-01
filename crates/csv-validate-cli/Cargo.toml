@@ -1,0 +1,23 @@
+[package]
+name = "csv-validate-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "csv-validate"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+console.workspace = true
+csv-validate-core = { path = "../csv-validate-core" }
+dialoguer.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

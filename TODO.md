@@ -1,30 +1,27 @@
 # TODO & Task List
-Auto-generated Task and TODO list of records scanned via github process
+Project backlog and completed milestones for `csv-validate`.
 
-## Features
-- [x] Refactor `ValidatorService` to use dependency injection for validators (e.g., `ITypeValidator`)
-- [ ] Add support for custom field validation rules (e.g., regex, custom delegates)
-- [ ] Support for optional/nullable fields in validation
-- [ ] Add configuration for default date/datetime formats in appsettings.json
-- [ ] Implement async file processing in `ValidatorService`
-- [x] Add summary statistics to validation results (e.g., number of valid/invalid lines)
-- [x] CLI: Add command-line options for output format (e.g., JSON, CSV, plain text)
-- [ ] Add logging configuration for log level and output file
-- [ ] Add support for validating files with variable column order (header mapping)
-- [ ] Add unit tests for `ValidatorService` and header validation logic
-- [x] Add integration tests for end-to-end file validation
-- [x] Desktop GUI: Cross-platform Rust frontend client (drag-and-drop, summary statistics, error inspector, and standalone macOS bundle)
+## Completed
+- [x] Pure-Rust Cargo workspace migration (`csv-validate-core`, `csv-validate-cli`, `csv-validate-gui`) (#8)
+- [x] Extensible `FieldRule` pipeline (`RequiredFieldRule`, `LengthFieldRule`, `AllowedValuesFieldRule`, `TypeFieldRule`)
+- [x] Culture-invariant type checks including exact `decimal` (`rust_decimal`) and `.NET`-compatible custom date/datetime formats
+- [x] Summary statistics (`ReportStats`, `Summary`) and headless JSON schema (`schemaVersion: 1`)
+- [x] Interactive terminal mode (`dialoguer` / `console`) and headless CLI (`clap`) with JSON/CSV export
+- [x] Cross-platform `egui` desktop client calling `csv-validate-core` in-process with drag-and-drop, error inspector, and standalone macOS `.app`/`.dmg` packaging
+- [x] Differential parity verification and Release throughput benchmarks against the former `.NET` engine
+- [x] Pure-Rust GitHub Actions CI matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`)
 
-## Bugs
-- [x] `ValidatorService.ProcessFileWithConfig` does not handle empty files gracefully
-- [x] `ValidatorService` header validation does not check for missing/extra columns
-- [x] `TypeValidator.ValidateType` returns `true` for unknown types (should be `false` or configurable)
-- [x] `TypeValidator.ValidateDateTime` and `ValidateDate` log misleading error messages when all formats fail
-- [x] Error messages in validation results are not always descriptive (e.g., missing field index or value)
-- [x] `ProcessFieldByType` in `ValidatorService` does not handle null/empty fields consistently
-- [x] `ValidatorService.ProcessLine` lets data rows with too few columns pass validation
-- [x] `Transaction_Spec.json` allows "Vasa" instead of "Visa" for `CardType`
+## Features & Enhancements
+- [ ] Add support for custom field validation rules (e.g., regex, numeric range bounds)
+- [ ] Add streaming line reader (`BufReader`) optimization for multi-gigabyte files in `ValidatorService`
+- [ ] Add configuration for default date/datetime formats in `appsettings.json` / TOML config
+- [ ] Add structured logging configuration (`tracing` / `RUST_LOG`) and optional log file output
+- [ ] Add support for validating files with variable column order (header-to-index mapping)
 
----
-
-_This list is auto-generated based on the current codebase and may need to be updated as features are added or bugs are fixed._
+## Bugs (Resolved)
+- [x] Empty file handling (`File is empty` line result)
+- [x] Header missing/extra column checks and case-insensitive header matching
+- [x] Unknown expected types return `false` in `TypeValidator`
+- [x] Descriptive error formatting with field index, field name, value, and configured error message
+- [x] Short rows flag missing columns even when `isNullable: true`
+- [x] `Transaction_Spec.json` uses `"Visa"` instead of `"Vasa"` for `CardType`
