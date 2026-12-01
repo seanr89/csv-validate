@@ -54,12 +54,14 @@ cargo run -p csv-validate-gui
 ```
 
 ### 4. Standalone macOS Bundle (`.app` / `.dmg`)
-Packages a self-contained universal or host-architecture `.app` bundle embedding `specifications/*.json` inside `Contents/Resources/specifications` with ad-hoc signing and zero external runtime dependencies:
+Packages a self-contained universal or host-architecture `.app` bundle embedding `specifications/*.json` and `AppIcon.icns` (generated from `assets/icon-1024.png` via `scripts/generate-icons.sh`) inside `Contents/Resources/` with ad-hoc signing and zero external runtime dependencies. Passing `--dmg` builds a verified `.dmg` installer containing `CSV Validate.app`, a custom volume icon, and an `/Applications` drag-to-install link:
 ```bash
 make bundle-macos
+# Or build the .app + .dmg installer:
+make bundle-macos-dmg
 # Or build a universal .app + .dmg:
 ./scripts/bundle-macos.sh --arch universal --dmg
-# Generated at dist/CSV Validate.app
+# Generated at dist/CSV Validate.app (and dist/csv-validate-<version>-macos-<arch>.dmg)
 ```
 
 ---

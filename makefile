@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build release run run-gui test run-tests all-tests lint coverage bundle-macos clean
+.PHONY: help build release run run-gui test run-tests all-tests lint coverage bundle-macos bundle-macos-dmg clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-24s\033[0m %s\n", $$1, $$2}'
@@ -33,6 +33,9 @@ coverage: ## Generate HTML test coverage report via cargo-llvm-cov
 
 bundle-macos: ## Create a standalone macOS .app bundle
 	@./scripts/bundle-macos.sh
+
+bundle-macos-dmg: ## Create a standalone macOS .app bundle and .dmg installer
+	@./scripts/bundle-macos.sh --dmg
 
 clean: ## Clean Cargo and bundle build artifacts
 	@cargo clean
