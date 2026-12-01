@@ -143,7 +143,6 @@ pub fn resolve_specifications_directory(preferred_path: Option<&Path>) -> PathBu
             "Specifications",
             "../Resources/specifications",
             "../Resources/Specifications",
-            "../Resources/engine/Specifications",
         ] {
             let candidate = exe_dir.join(rel);
             if candidate.is_dir() {
@@ -153,11 +152,7 @@ pub fn resolve_specifications_directory(preferred_path: Option<&Path>) -> PathBu
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        for rel in [
-            "specifications",
-            "Specifications",
-            "validator/Specifications",
-        ] {
+        for rel in ["specifications", "Specifications"] {
             let candidate = cwd.join(rel);
             if candidate.is_dir() {
                 return candidate;
@@ -175,11 +170,7 @@ pub fn resolve_specifications_directory(preferred_path: Option<&Path>) -> PathBu
 
     for root in search_roots {
         for ancestor in root.ancestors() {
-            for rel in [
-                "specifications",
-                "validator/Specifications",
-                "Specifications",
-            ] {
+            for rel in ["specifications", "Specifications"] {
                 let candidate = ancestor.join(rel);
                 if candidate.is_dir() {
                     return candidate;

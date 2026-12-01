@@ -4,9 +4,7 @@ use csv_validate_gui::engine::Engine;
 
 fn find_repo_root() -> PathBuf {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    while !dir.join("csv-validate.sln").is_file() && !dir.join("Cargo.toml").is_file()
-        || !dir.join("files").is_dir()
-    {
+    while !(dir.join("Cargo.toml").is_file() && dir.join("files").is_dir()) {
         dir = dir.parent().expect("repo root").to_path_buf();
     }
     dir

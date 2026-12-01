@@ -52,12 +52,9 @@ case "$ARCH" in
   *) echo "Unsupported --arch '$ARCH' (use arm64, x64 or universal)" >&2; exit 2 ;;
 esac
 
-if [[ -d "$REPO_ROOT/specifications" ]]; then
-  SPECS_SRC="$REPO_ROOT/specifications"
-elif [[ -d "$REPO_ROOT/validator/Specifications" ]]; then
-  SPECS_SRC="$REPO_ROOT/validator/Specifications"
-else
-  echo "Unable to locate specifications directory." >&2
+SPECS_SRC="$REPO_ROOT/specifications"
+if [[ ! -d "$SPECS_SRC" ]]; then
+  echo "Unable to locate specifications directory at $SPECS_SRC." >&2
   exit 1
 fi
 

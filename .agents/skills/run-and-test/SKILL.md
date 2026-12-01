@@ -1,102 +1,88 @@
 ---
 name: run-and-test
 description: >-
-  Procedures for compiling the .NET solution, running xUnit test suites, executing targeted tests via filter expressions, generating code coverage reports, and verifying build integrity in csv-validate. Use this skill whenever building code, running tests, checking code coverage, or investigating test failures.
+  Procedures for compiling the Rust workspace, running unit and integration tests, running Clippy and rustfmt checks, generating code coverage reports via cargo-llvm-cov, and packaging the macOS app bundle in csv-validate. Use this skill whenever building code, running tests, checking code coverage, or investigating test failures.
 ---
 
 # Run and Test Skill
 
-This skill provides step-by-step procedures for building `csv-validate`, executing tests, running filtered test cases, collecting code coverage, and troubleshooting environment configurations.
+This skill provides step-by-step procedures for building, linting, testing, and measuring coverage in the `csv-validate` Rust workspace.
 
 ---
 
 ## 1. Environment & Tooling Prerequisites
 
-On macOS, the .NET SDK (`net10.0`) is commonly located in `/usr/local/share/dotnet`. Always ensure the path is exported in test execution subshells:
+Ensure the Rust toolchain (`cargo`, `rustc`, `clippy`, `rustfmt`) is on `PATH`:
 
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-dotnet --version # Should return 10.0.x
+rustc --version
+cargo --version
 ```
 
 ---
 
-## 2. Compiling the Project
+## 2. Building & Linting the Workspace
 
-### Fast Incremental Build
+### Incremental & Release Builds
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
 make build
-# Or directly:
-dotnet build ./validator/validator.csproj
+# Or optimized release binaries:
+make release
 ```
 
-### Release Build
+### Formatting & Clippy Gate
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-make release
-# Or directly:
-dotnet publish ./validator/validator.csproj -c Release -o ./bin
+make lint
+# Runs:
+#   cargo fmt --all -- --check
+#   cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ---
 
-## 3. Running the Test Suite
+## 3. Running Tests
 
-### Run All 103+ Unit Tests
+### Run Full Workspace Test Suite
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-make run-tests
+make test
 # Or directly:
-dotnet test ./validator.Tests/validator.Tests.csproj --verbosity normal
+cargo test --workspace
 ```
 
-### Run a Single Test Class
+### Run Tests for a Specific Crate or Filter
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-dotnet test ./validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~ValidatorServiceTests"
-```
+cargo test -p csv-validate-core
+cargo test -p csv-validate-cli
+cargo test -p csv-validate-gui
 
-### Run a Single Specific Test Method
-```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-dotnet test ./validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~HeaderValidatorTests.Validate_ValidHeader_ReturnsNoErrors"
-```
-
-### Run Tests Matching a Pattern
-```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-dotnet test ./validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~AllowedValues"
+# Filter by test name substring
+cargo test --workspace header_validator
 ```
 
 ---
 
 ## 4. Code Coverage Generation
 
-To collect Cobertura code coverage and generate an HTML report:
+To generate an HTML coverage report with `cargo-llvm-cov`:
 
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-cd scripts && ./test-and-report.sh
+make coverage
+# View report:
+./scripts/openreport.sh
 ```
 
-This runs:
-1. `dotnet test --collect:"XPlat Code Coverage"` inside `validator.Tests/`.
-2. Compiles an HTML report in `validator.Tests/coveragereport/` via `reportgenerator`.
-
-To view the generated report in Google Chrome:
+If `cargo-llvm-cov` is not yet installed:
 ```bash
-cd scripts && ./openreport.sh
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov
 ```
 
 ---
 
-## 5. Troubleshooting Common Failures
+## 5. Packaging macOS Bundle
 
-### `make: dotnet: No such file or directory`
-- **Cause:** The shell running `make` does not have `/usr/local/share/dotnet` in its `PATH`.
-- **Fix:** Prefix the command with `export PATH="$PATH:/usr/local/share/dotnet" && make ...`.
-
-### Test Cannot Find Specifications
-- **Cause:** Tests execute from `validator.Tests/bin/Debug/net10.0/`. Specifications must be copied to the output directory.
-- **Verification:** Ensure `validator.csproj` contains `<CopyToOutputDirectory>Always</CopyToOutputDirectory>` for `Specifications\**\*.json`.
+```bash
+make bundle-macos
+# Or build universal .app + .dmg:
+./scripts/bundle-macos.sh --arch universal --dmg
+```

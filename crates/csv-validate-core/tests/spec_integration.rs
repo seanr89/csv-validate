@@ -12,19 +12,17 @@ use csv_validate_core::{
 
 fn find_repo_root() -> PathBuf {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    while !dir.join("csv-validate.sln").is_file() {
+    while !(dir.join("Cargo.toml").is_file() && dir.join("specifications").is_dir()) {
         dir = dir
             .parent()
-            .expect("repository root with csv-validate.sln")
+            .expect("repository root with Cargo.toml and specifications/")
             .to_path_buf();
     }
     dir
 }
 
 fn load_repo_spec(filename: &str) -> FileConfig {
-    let path = find_repo_root()
-        .join("validator/Specifications")
-        .join(filename);
+    let path = find_repo_root().join("specifications").join(filename);
     let contents = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
     serde_json::from_str(&contents)

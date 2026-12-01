@@ -6,146 +6,127 @@ This file provides system instructions, architectural context, and development g
 
 ## 🎯 Project Overview & Purpose
 
-`csv-validate` is a high-performance .NET 10 (C# 13) console application designed to validate delimited files (CSV, TSV, pipe-delimited) against declarative JSON specifications. It verifies header integrity, column counts, nullable vs required rules, string length bounds, allowed enum values, and culture-invariant data types.
+`csv-validate` is a pure-Rust Cargo workspace (Rust 2024 edition) designed to validate delimited files (CSV, TSV, pipe-delimited) against declarative JSON specifications. It verifies header integrity, column counts, nullable vs. required rules, string length bounds, allowed enum values, and culture-invariant data types across a core library, headless/interactive CLI, and native `egui` desktop application.
 
 ### Key Technologies
-- **Runtime:** .NET 10.0 (`net10.0`, C# 13)
-- **Host & DI:** Microsoft Extensions (`Microsoft.Extensions.Hosting`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Configuration`)
-- **Console UI:** Spectre.Console (interactive terminal selection and styled logging)
-- **JSON Serialization:** Newtonsoft.Json (specification deserialization and result export)
-- **Testing:** xUnit (`validator.Tests/`), Coverlet / XPlat Code Coverage, ReportGenerator
+- **Workspace & Language:** Rust (Edition 2024), Cargo workspace (`crates/csv-validate-core`, `crates/csv-validate-cli`, `crates/csv-validate-gui`)
+- **Serialization & Types:** `serde`, `serde_json`, `csv`, `chrono`, `rust_decimal`, `indexmap`, `thiserror`, `anyhow`
+- **CLI & Terminal UI:** `clap` (derive), `dialoguer`, `console`
+- **Desktop GUI:** `eframe` / `egui`, `rfd`
+- **Testing & Coverage:** `cargo test --workspace`, `tempfile`, `cargo-llvm-cov`
 
 ---
 
 ## ⚙️ Environment & Tooling
 
-> [!IMPORTANT]
-> On macOS development environments, the .NET SDK may reside in `/usr/local/share/dotnet`. When running shell commands, ensure the path is exported:
-> ```bash
-> export PATH="$PATH:/usr/local/share/dotnet"
-> ```
+Ensure Rust (`cargo`, `rustc`, `clippy`, `rustfmt`) is installed and available on `PATH` (typically `$HOME/.cargo/bin`).
 
 ### Primary Commands
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `make build` | Build | Compiles `validator/validator.csproj` |
-| `make release` | Publish | Compiles release binaries to `./bin` |
-| `make run-tests` | Test | Executes the complete xUnit test suite |
-| `cd validator && dotnet run` | Run CLI | Launches interactive Spectre.Console menu |
-| `cd scripts && ./test-and-report.sh` | Coverage | Generates Cobertura coverage & HTML report |
-| `cd scripts && ./openreport.sh` | View Coverage | Opens the latest HTML coverage report in Chrome |
+| `make build` | Build | Compiles all crates in the Cargo workspace (`cargo build --workspace`) |
+| `make release` | Release | Builds optimized Release binaries (`cargo build --workspace --release`) |
+| `make run` | Run CLI | Launches the interactive / headless `csv-validate` CLI |
+| `make run-gui` | Run GUI | Launches the native `egui` desktop app (`csv-validate-gui`) |
+| `make test` | Test | Runs all unit and integration tests (`cargo test --workspace`) |
+| `make lint` | Lint | Checks `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` |
+| `make bundle-macos` | Package | Packages `dist/CSV Validate.app` with embedded `specifications/` and runs `--smoke-test` |
+| `make coverage` | Coverage | Generates HTML coverage report in `target/llvm-cov/html` via `cargo-llvm-cov` |
 
 ### Targeted Test Execution
 
-Run a specific test fixture or single test method with xUnit `--filter`:
-
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-# Run single test
-dotnet test validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~HeaderValidatorTests.Validate_ValidHeader_ReturnsNoErrors"
+# Run tests for a single crate
+cargo test -p csv-validate-core
+cargo test -p csv-validate-cli
+cargo test -p csv-validate-gui
 
-# Run all tests in a class
-dotnet test validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~ValidatorServiceTests"
+# Run tests matching a filter
+cargo test --workspace header_validator
 ```
 
 ---
 
 ## 🏗️ Architecture & Component Map
 
-The application follows clean dependency injection and modular pipeline patterns:
-
 ```mermaid
 flowchart TD
-    Program[Program.cs: Generic Host & DI] --> App[App.cs: Spectre.Console Workflow]
-    App --> Selector[ISpecificationSelector: SpecificationSelector]
-    App --> Service[IValidatorService: ValidatorService]
-    App --> Writer[IFileWriter: FileWriter]
+    Core[csv-validate-core: Library Crate] --> Selector[SpecificationSelector]
+    Core --> Service[ValidatorService]
+    Core --> Writer[FileWriter]
+    Selector --> Specs[specifications/*.json]
 
-    Selector --> Specs[validator/Specifications/*.json]
-    Service --> HeaderVal[IHeaderValidator: HeaderValidator]
-    Service --> Pipeline[IFieldRule Pipeline]
-    
+    Service --> HeaderVal[HeaderValidator]
+    Service --> Pipeline[FieldRule Pipeline]
+
     subgraph Rule Pipeline
         Pipeline --> Required[RequiredFieldRule]
         Pipeline --> Length[LengthFieldRule]
         Pipeline --> Allowed[AllowedValuesFieldRule]
         Pipeline --> TypeRule[TypeFieldRule]
-        TypeRule --> TypeVal[ITypeValidator: TypeValidator]
+        TypeRule --> TypeVal[TypeValidator & date_format]
     end
 
-    Service --> Results[Models: LineResult & RecordResult]
-    Writer --> OutputCSV[Outbox: {type}_results.csv]
-    Writer --> OutputJSON[Outbox: {input}.json]
+    Service --> Models[Models: LineResult, RecordResult, Summary, ValidationReport]
+    CLI[crates/csv-validate-cli: Headless & Interactive CLI] --> Core
+    GUI[crates/csv-validate-gui: egui Desktop App] --> Core
 ```
 
 ### Core Components
 
-1. **Host Setup (`validator/Program.cs`)**
-   - Configures `IConfiguration` via `appsettings.json` and environment variables.
-   - Registers services by interface (`IHeaderValidator`, `ITypeValidator`, `IValidatorService`, `ISpecificationSelector`, `IFileWriter`) with Transient lifetime.
-   - Registers `App` as a Singleton.
-   - Binds `RunSettings` (`InboxPrefix` and `OutboxPrefix`).
+1. **Core Library (`crates/csv-validate-core`)**
+   - `models.rs`: `FileConfig`, `ValidationConfig`, `LineResult`, `RecordResult`, `Summary`, `ReportStats`, `ValidationReport`, `SpecListReport`, `SpecDescriptor` (`CURRENT_SCHEMA_VERSION = 1`).
+   - `selector.rs`: Discovers and validates `*.json` specifications in `specifications/` (with `CSV_VALIDATE_SPEC_DIR` and bundle resource resolution); excludes 0-column specs from `get_available_file_types()`.
+   - `header_validator.rs`: Case-insensitive header name matching and missing/extra column checks (`scan_for_null_or_extra_columns`).
+   - `rules.rs`: `FieldRule` trait (`FieldRuleResult`), `RequiredFieldRule`, `LengthFieldRule`, `AllowedValuesFieldRule`, `TypeFieldRule`, and `RuleMessageFormatter`.
+   - `type_validator.rs` & `date_format.rs`: Culture-invariant validation for `int`, `string`, `bool`, `date`, `datetime`, `double`, and exact `decimal` (`rust_decimal`), with a strict `.NET`-compatible date/time format token parser.
+   - `service.rs`: `ValidatorService::process_file_with_config` and `validate_file_report`.
+   - `writer.rs`: `FileWriter` for CSV create/append (`LineCount|FieldIndex|FieldName|Key|Valid|ErrorMessage`) and 4-space indented JSON export.
 
-2. **Execution Flow (`validator/App.cs`)**
-   - Discovers available file types dynamically using `_specificationSelector.GetAvailableFileTypes()`. Specifications without column definitions are filtered out.
-   - Prompts the user to pick a specification and locates matching files in `InboxPrefix` (defaults to `../files/`).
-   - Executes validation through `_validatorService.ProcessFileWithConfig(filePath, config)`.
-   - Optionally exports results to CSV or JSON using `_fileWriter`.
+2. **CLI (`crates/csv-validate-cli`)**
+   - `headless.rs`: `--list-specs`, `--spec <fileType> --file <path>`, `--spec-dir <dir>`, `--output <path>`, `--help-headless`, and `clap`-generated `--help`/`--version`. Reserves `stdout` for JSON and emits diagnostics to `stderr` with exit codes `0` (valid), `1` (validation errors), and `2` (usage/runtime errors).
+   - `interactive.rs` & `settings.rs`: Interactive terminal workflow using `dialoguer` and `console`, reading optional `appsettings.json` (`RunSettings`) and environment variable overrides (`CSV_VALIDATE_INBOX_DIR`, `CSV_VALIDATE_OUTBOX_DIR`).
 
-3. **Field Rule Pipeline (`validator/Services/Rules/`)**
-   - `IFieldRule` interface returns `FieldRuleResult(RecordResult? RecordResult, bool ShouldContinue)`.
-   - `RequiredFieldRule`: Fails if non-nullable field is empty. If nullable and empty, records passing result and halts subsequent rule checks.
-   - `LengthFieldRule`: Enforces `MinLength` and `MaxLength` constraints.
-   - `AllowedValuesFieldRule`: Validates that the raw string matches one of the allowed set.
-   - `TypeFieldRule`: Delegates to `ITypeValidator`.
-   - `RuleMessageFormatter`: Standardizes descriptive error messages (`Field '{Name}' at index {Index}: {Detail}. {ConfiguredMessage}`).
+3. **Desktop GUI (`crates/csv-validate-gui`)**
+   - `engine.rs`: In-process engine adapter calling `csv_validate_core` directly on a background worker thread.
+   - `app.rs`, `inspector.rs`, `export.rs`, `main.rs`: `egui`/`eframe` drag-and-drop workflow, summary dashboard, virtualized error inspector, CSV/JSON exports, and `--smoke-test` entrypoint for macOS bundle verification.
 
-4. **Type Validation (`validator/Services/TypeValidator.cs`)**
-   - Culture-invariant checks for `int`, `string` (always valid), `bool`, `date`, `datetime`, `double`, and `decimal`.
-   - Handles custom date formats (`formats` array in config) falling back to default ISO/invariant formats.
-   - Returns `false` for null, empty, whitespace, or unknown expected type names.
-
-5. **Specifications (`validator/Specifications/*.json`)**
-   - Serialized into `FileConfig` (`fileType`, `delimiter`, `headerLine`, `validationConfigs`).
-   - Each column in `validationConfigs` has `index` (0-based), `name`, `type`, `isNullable`, optional `minLength`, `maxLength`, `allowedValues`, `formats`, and `errorMessage`.
+4. **Specifications (`specifications/*.json`)**
+   - Deserialized into `FileConfig` (`fileType`, `delimiter`, `headerLine`, `validationConfigs`). Supports both camelCase and PascalCase field keys.
 
 ---
 
 ## ⚠️ Gotchas & Non-Negotiable Directives
 
-1. **Path Resolution & Working Directory:**
-   - The CLI app is designed to run from `validator/` (`cd validator && dotnet run`). Input files are resolved relative to working directory or `RunSettings`.
-   - In unit tests, `SpecificationSelector` resolves specifications against `AppContext.BaseDirectory` where JSON files are copied via `validator.csproj` (`<CopyToOutputDirectory>Always</CopyToOutputDirectory>`).
+1. **Path Resolution & Symlinks:**
+   - `resolve_specifications_directory` uses `std::path::absolute` (not `fs::canonicalize`) so symlinked paths (e.g., `/var/folders` on macOS) are preserved cleanly.
+   - Inside macOS `.app` bundles, specifications live at `Contents/Resources/specifications/`.
 2. **CSV vs. JSON Header Results:**
-   - In `FileWriter`, CSV export skips line 1 (the header result) using `results.Skip(1)` when `headerLine == true`.
-   - JSON export serializes the entire `results` collection, including the header line validation entry. Keep this distinction intact when modifying output writers.
+   - In CLI CSV export, line 1 (the header result) is skipped when `headerLine == true` before flattening `record_results`.
+   - JSON export (`FileWriter::write_to_json` and headless `ValidationReport`) includes the full `lines` collection including the header validation entry.
 3. **Short Rows vs. Nullable Columns:**
-   - If a delimited row has fewer fields than the specification columns, the missing column is flagged as an invalid `RecordResult` even if that column is marked `isNullable: true`. Nullability applies only when the field column exists but contains an empty value.
+   - If a delimited row has fewer fields than configured columns, missing columns produce invalid `RecordResult` entries **even if `isNullable: true`**. Nullability applies only when the column delimiter exists and the value is `""`.
 4. **Extra Columns:**
-   - Rows with more fields than configured in the specification yield a line-level error.
+   - Rows with more fields than configured in `validationConfigs` yield a line-level failure (`Field index {i} not found in validation configs`).
 5. **Surgical Changes & Comment Integrity:**
-   - Always preserve existing comments, XML docstrings, and structure when editing C# code.
-   - Ensure all 103+ unit tests continue to pass before concluding any task.
+   - Preserve existing doc comments and test coverage; verify all changes with `make lint` and `make test` before concluding any task.
 
 ---
 
 ## 🤖 Agent Framework & Specialized Personas
 
-This repository implements an autonomous multi-agent operational framework. For detailed orchestration workflows and specialist guidelines, refer to:
-
 - [**`AGENTS.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/AGENTS.md): Master agent registry and collaboration protocol.
-- [**`.agents/agents/dotnet-validator-specialist/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/dotnet-validator-specialist/agent.md): .NET 10 architecture & pipeline specialist.
+- [**`.agents/agents/rust-validator-specialist/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/rust-validator-specialist/agent.md): Rust workspace, engine & GUI specialist.
 - [**`.agents/agents/spec-schema-specialist/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/spec-schema-specialist/agent.md): Specification & CSV schema specialist.
-- [**`.agents/agents/qa-test-specialist/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/qa-test-specialist/agent.md): xUnit testing & CI specialist.
+- [**`.agents/agents/qa-test-specialist/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/qa-test-specialist/agent.md): Rust testing, coverage & CI specialist.
 - [**`.agents/agents/code-reviewer/agent.md`**](file:///Users/seanrafferty/Documents/development/repos/csv-validate/.agents/agents/code-reviewer/agent.md): Quality gatekeeper & PR auditor.
 
 ---
 
 ## 🛠️ Progressive-Disclosure Skills (`.agents/skills/`)
 
-On-demand operational runbooks are located in `.agents/skills/`:
-- `run-and-test`: Compiling, running tests with filters, and inspecting coverage reports.
-- `spec-authoring`: Creating, registering, and testing new JSON file specifications.
-- `field-rule-creation`: Implementing and testing new `IFieldRule` validation checkers.
-- `cli-runner`: Running the interactive CLI and verifying generated output files.
+- `run-and-test`: Building, linting, running workspace tests, and inspecting `cargo-llvm-cov` coverage reports.
+- `spec-authoring`: Creating, registering, and testing JSON file specifications in `specifications/`.
+- `field-rule-creation`: Implementing and testing new `FieldRule` implementations in `crates/csv-validate-core`.
+- `cli-runner`: Running interactive/headless CLI modes and verifying generated output files.

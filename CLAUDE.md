@@ -4,51 +4,50 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-Prefer the makefile targets (.NET 10, `net10.0`):
+Prefer the `makefile` targets (pure-Rust Cargo workspace, Edition 2024):
 
-- `make build` — build `validator/validator.csproj`
-- `make release` — publish Release build to `./bin`
-- `make run-tests` — run the xUnit suite in `validator.Tests/`
+- `make build` — compile all crates (`cargo build --workspace`)
+- `make release` — compile optimized release binaries (`cargo build --workspace --release`)
+- `make test` — run all unit and integration tests (`cargo test --workspace`)
+- `make lint` — verify formatting (`cargo fmt --all -- --check`) and strict Clippy lints (`cargo clippy --workspace --all-targets -- -D warnings`)
+- `make run` — launch the interactive terminal CLI (`cargo run -p csv-validate-cli`)
+- `make run-gui` — launch the desktop `egui` GUI (`cargo run -p csv-validate-gui`)
+- `make bundle-macos` — build and smoke-test `dist/CSV Validate.app` via `./scripts/bundle-macos.sh`
 
-Single test (xUnit filter on the fully qualified name):
-
-```bash
-dotnet test validator.Tests/validator.Tests.csproj --no-restore --filter "FullyQualifiedName~HeaderValidatorTests.Validate_ValidHeader_ReturnsNoErrors"
-```
-
-Running the app: it is a Spectre.Console interactive menu, and the paths are relative to the working directory, so it must be run from `validator/`:
+Targeted test execution:
 
 ```bash
-cd validator && dotnet run
+cargo test -p csv-validate-core
+cargo test -p csv-validate-cli -- --nocapture
+cargo test --workspace header_validator
 ```
 
-Coverage: `scripts/test-and-report.sh` runs tests with coverage and builds an HTML report via `reportgenerator` (not installed by default). It `cd`s with a relative path, so run it from `scripts/`. `scripts/openreport.sh` opens the last report in Chrome.
+Headless CLI mode:
 
-CI (`.github/workflows/build.yml`) restores, builds Release, and runs tests on pushes and PRs to `main`/`master`.
+```bash
+cargo run -p csv-validate-cli -- --list-specs
+cargo run -p csv-validate-cli -- --spec account --file files/account.csv
+```
+
+Coverage: `scripts/test-and-report.sh` runs `cargo llvm-cov --workspace --html --output-dir target/llvm-cov` (requires `cargo-llvm-cov` + `llvm-tools-preview`). `scripts/openreport.sh` opens the generated HTML report.
+
+CI (`.github/workflows/build.yml`) runs `cargo fmt`/`clippy`, cross-platform `cargo test --workspace` + release builds (`ubuntu-latest`, `macos-latest`, `windows-latest`), and `./scripts/bundle-macos.sh` on pushes and PRs to `main`/`master`.
 
 ## Architecture
 
-The app is a single console process that validates delimited files against JSON specifications.
+`csv-validate` is a 3-crate Cargo workspace validating delimited files against JSON specifications:
 
-**Startup (`validator/Program.cs`)**: builds a Generic Host, registers services by interface (`IHeaderValidator`, `ITypeValidator`, `IValidatorService`, `ISpecificationSelector`) and the `App` singleton, and binds the `RunSettings` config section. `RunSettings` (`InboxPrefix`/`OutboxPrefix`) configures input file and output directories.
+- **`crates/csv-validate-core`**: Core validation library (`models.rs`, `selector.rs`, `header_validator.rs`, `rules.rs`, `type_validator.rs`, `date_format.rs`, `service.rs`, `writer.rs`).
+- **`crates/csv-validate-cli`**: Binary `csv-validate` supporting both headless JSON output (`--list-specs`, `--spec`/`--file`, exit codes `0`/`1`/`2`) and an interactive `dialoguer` terminal flow (`appsettings.json` / `RunSettings` env overrides).
+- **`crates/csv-validate-gui`**: Desktop `egui`/`eframe` binary `csv-validate-gui` calling `csv-validate-core` directly in-process, with drag-and-drop, summary statistics, error inspector, CSV/JSON export, and `--smoke-test` bundle check.
+- **`specifications/*.json`**: One JSON file per file type (`fileType`, `delimiter`, `headerLine`, `validationConfigs`). Adding a new specification file with non-empty `validationConfigs` enables automatic discovery in `SpecificationSelector`.
 
-**Run flow (`validator/App.cs`)**:
-1. The user picks a file type discovered dynamically from loaded specifications (`_specificationSelector.GetAvailableFileTypes()`). Specifications without column definitions are hidden.
-2. `SpecificationSelector` (resolved against `AppContext.BaseDirectory` / copied specifications) returns the matching `FileConfig`.
-3. Input files are discovered in the resolved `InboxPrefix` directory (e.g. `files/{type}.csv`).
-4. `ValidatorService.ProcessFileWithConfig` produces a `List<LineResult>`, each holding `RecordResult`s for the failing fields.
-5. The user is optionally prompted to write results with `IFileWriter` as CSV (`{OutboxPrefix}/{type}_results.csv`, append if it exists) or JSON (`{OutboxPrefix}/{input}.json`).
+**Per-line validation (`crates/csv-validate-core/src/service.rs`)**: Each row is split by the spec delimiter (`split_fields`) and checked via the `FieldRule` pipeline (`RequiredFieldRule`, `LengthFieldRule`, `AllowedValuesFieldRule`, `TypeFieldRule`). Extra unconfigured columns fail the line; missing columns on short rows fail as `RecordResult`s even when `is_nullable: true`. When `header_line` is true, line 1 is validated by `HeaderValidator` and skipped from data rows.
 
-**Specifications (`validator/Specifications/*.json`)**: one file per type, deserialized with Newtonsoft into `FileConfig` (`fileType`, `delimiter`, `headerLine`, `validationConfigs`). Each `ValidationConfig` describes one column by `index`, with `type`, `isNullable`, `minLength`/`maxLength`, `allowedValues`, `formats` (for dates), and an `errorMessage` shown on failure. Adding a new file type means adding a JSON spec with column definitions; `SpecificationSelector` discovers it automatically without code changes.
-
-**Per-line validation (`Services/ValidatorService.cs`)**: a line is split by the spec delimiter, and each field is evaluated via a modular pipeline of `IFieldRule` rule checkers (`RequiredFieldRule`, `LengthFieldRule`, `AllowedValuesFieldRule`, `TypeFieldRule`). A field index with no config yields a line-level error. A spec column with no field in the row (a short row) yields a failing `RecordResult` for that column, even if it is nullable. When `headerLine` is true, line 1 goes through `HeaderValidator` and is skipped as data.
-
-**Type and header checks**: `TypeValidator` handles `int`, `string` (always valid), `bool`, `date` and `datetime` (using `formats`, falling back to date-only or date-time defaults when none are given), `double`, and `decimal`. Unknown types return `false`. `HeaderValidator` matches header names to config names case-insensitively, and column-count checks are shared in `Utils/ValidationUtils.cs`.
-
-**Results model (`Models/`)**: `LineResult` holds the line number, validity, message, and record results. `RecordResult` holds the per-field failure. `Summary` is populated by `ValidatorService.ProcessFileWithConfig` with the file name and total/valid/invalid record counts.
+**Type & date checks (`type_validator.rs`, `date_format.rs`)**: Supports `int`, `string`, `bool`, `date`, `datetime`, `double`, and exact `decimal` (`rust_decimal`). Date and datetime patterns support `.NET`-style custom format tokens (`yyyy-MM-dd`, `dd/MM/yyyy`, `yyyy-MM-ddTHH:mm:ss.fffzzz`, etc.) evaluated culture-invariantly.
 
 ## Gotchas
 
-- The `Specifications` and input/output paths resolve against `AppContext.BaseDirectory`, `RunSettings`, or the working directory, working seamlessly from both `validator/` and the repo root.
-- Skipping the header result (`results.Skip(1)`) happens only in the CSV write branch, so JSON output still includes the header entry.
-- `TODO.md` is an auto-generated backlog; several listed bugs are already marked fixed.
+- `resolve_specifications_directory` uses `std::path::absolute` (not `fs::canonicalize`) to preserve symlinked paths and check `CSV_VALIDATE_SPEC_DIR`, executable/bundle `Resources/specifications`, CWD, and ancestor directories.
+- Skipping the header line result happens only during CSV export when `header_line == true`; JSON outputs retain all line entries including line 1.
+- `TODO.md` tracks remaining backlog items for the pure-Rust workspace.

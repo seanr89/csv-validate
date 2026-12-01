@@ -16,11 +16,11 @@ pub const EXIT_INVALID: i32 = 1;
 /// Exit code when usage arguments are invalid or an I/O / specification error occurs.
 pub const EXIT_ERROR: i32 = 2;
 
-/// Usage string matching the .NET headless contract.
+/// Usage string for headless CLI invocations.
 pub const USAGE: &str = "\
 Headless usage:
-  validator --list-specs [--spec-dir <dir>] [--output <path>]
-  validator --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>]
+  csv-validate --list-specs [--spec-dir <dir>] [--output <path>]
+  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
 

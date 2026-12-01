@@ -6,7 +6,7 @@ description: >-
 
 # Specification Authoring Skill
 
-This skill guides the end-to-end process of defining a new delimited file specification, adding sample test fixtures, and writing automated verification tests.
+This skill guides the end-to-end process of defining a new delimited file specification in `specifications/`, adding sample test fixtures, and writing automated verification tests.
 
 ---
 
@@ -14,21 +14,21 @@ This skill guides the end-to-end process of defining a new delimited file specif
 
 ```mermaid
 flowchart TD
-    CreateJSON[1. Create validator/Specifications/Type_Spec.json] --> DefineCols[2. Define Column Rules: index, type, nullability, bounds]
+    CreateJSON[1. Create specifications/Type_Spec.json] --> DefineCols[2. Define Column Rules: index, type, nullability, bounds]
     DefineCols --> AddSample[3. Create sample CSV in files/type.csv]
-    AddSample --> AddTests[4. Add unit tests in validator.Tests/TypeSpecTests.cs]
-    AddTests --> VerifyDiscovery[5. Run tests & verify dynamic discovery]
+    AddSample --> AddTests[4. Add integration tests in crates/csv-validate-core/tests/]
+    AddTests --> VerifyDiscovery[5. Run make test & verify dynamic discovery]
 ```
 
 ---
 
 ## 2. Specification Template
 
-Create a new file `validator/Specifications/<Type>_Spec.json`:
+Create a new file `specifications/<Type>_Spec.json`:
 
 ```json
 {
-  "fileType": "Employee",
+  "fileType": "employee",
   "delimiter": ",",
   "headerLine": true,
   "validationConfigs": [
@@ -46,7 +46,7 @@ Create a new file `validator/Specifications/<Type>_Spec.json`:
       "name": "Department",
       "type": "string",
       "isNullable": false,
-      "allowedValues": [ "Engineering", "Sales", "Support", "HR" ],
+      "allowedValues": ["Engineering", "Sales", "Support", "HR"],
       "errorMessage": "Department must be Engineering, Sales, Support, or HR."
     },
     {
@@ -61,7 +61,7 @@ Create a new file `validator/Specifications/<Type>_Spec.json`:
       "name": "HireDate",
       "type": "date",
       "isNullable": true,
-      "formats": [ "yyyy-MM-dd" ],
+      "formats": ["yyyy-MM-dd"],
       "errorMessage": "HireDate must follow yyyy-MM-dd."
     }
   ]
@@ -69,93 +69,23 @@ Create a new file `validator/Specifications/<Type>_Spec.json`:
 ```
 
 ### Key Checklist
-- **`index`**: Must be 0-based, sequential (`0, 1, 2, ...`).
+- **`index`**: Must be 0-based and contiguous (`0, 1, 2, ...`).
 - **`type`**: Must be one of `string`, `int`, `bool`, `date`, `datetime`, `double`, `decimal`.
-- **`isNullable`**: Set `false` for mandatory columns, `true` for optional fields where `""` is valid.
-- **`validationConfigs`**: Must not be empty, otherwise `SpecificationSelector` hides it from available types.
+- **`isNullable`**: Set `false` for mandatory columns, `true` for optional fields where `""` is valid (short rows still fail missing columns).
+- **`validationConfigs`**: Must be non-empty; otherwise `SpecificationSelector` excludes it from available types.
 
 ---
 
 ## 3. Creating Sample Fixtures (`files/`)
 
-Create `files/<type>.csv` with sample records representing both valid cases and known boundary inputs:
-
-```csv
-EmployeeId,Department,Salary,HireDate
-EMP001,Engineering,85000.50,2024-01-15
-EMP002,Sales,62000.00,2023-11-01
-EMP003,HR,55000.00,
-```
+Create `files/<type>.csv` with sample records covering valid and boundary inputs matching the `delimiter` in `<Type>_Spec.json`.
 
 ---
 
-## 4. Writing Unit Tests
+## 4. Writing Integration Tests & Verifying
 
-Create `validator.Tests/<Type>SpecTests.cs` using the standard fixture testing pattern:
-
-```csharp
-using validator.Services;
-using validator.Services.Rules;
-using Xunit;
-
-namespace validator.Tests;
-
-public class EmployeeSpecTests
-{
-    private readonly SpecificationSelector _selector = new();
-    private readonly ValidatorService _validator;
-
-    public EmployeeSpecTests()
-    {
-        var typeValidator = new TypeValidator();
-        var rules = new List<IFieldRule>
-        {
-            new RequiredFieldRule(),
-            new LengthFieldRule(),
-            new AllowedValuesFieldRule(),
-            new TypeFieldRule(typeValidator)
-        };
-        _validator = new ValidatorService(new HeaderValidator(), typeValidator, rules);
-    }
-
-    [Fact]
-    public void EmployeeSpec_IsDiscovered_BySelector()
-    {
-        var types = _selector.GetAvailableFileTypes();
-        Assert.Contains("Employee", types);
-    }
-
-    [Fact]
-    public void EmployeeSpec_ValidRow_PassesValidation()
-    {
-        var config = _selector.GetConfiguration("Employee");
-        var tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllLines(tempFile, new[]
-            {
-                "EmployeeId,Department,Salary,HireDate",
-                "EMP001,Engineering,85000.50,2024-01-15"
-            });
-
-            var results = _validator.ProcessFileWithConfig(tempFile, config);
-            Assert.True(results.All(r => r.IsValid));
-        }
-        finally
-        {
-            if (File.Exists(tempFile)) File.Delete(tempFile);
-        }
-    }
-}
-```
-
----
-
-## 5. Verification
-
-Execute the test suite to verify spec loading and parsing:
+Add tests in `crates/csv-validate-core/tests/spec_integration.rs` using `SpecificationSelector`, `ValidatorService::new()`, and `tempfile::tempdir()`, then verify:
 
 ```bash
-export PATH="$PATH:/usr/local/share/dotnet"
-dotnet test ./validator.Tests/validator.Tests.csproj --filter "FullyQualifiedName~EmployeeSpec"
+make test
 ```

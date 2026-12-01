@@ -99,11 +99,9 @@ fn find_appsettings_path(explicit_config: Option<&Path>) -> Option<PathBuf> {
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        for rel in ["appsettings.json", "validator/appsettings.json"] {
-            let candidate = cwd.join(rel);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        let candidate = cwd.join("appsettings.json");
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
 
@@ -111,12 +109,8 @@ fn find_appsettings_path(explicit_config: Option<&Path>) -> Option<PathBuf> {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
     {
-        let candidate = exe_dir.join("appsettings.json");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
         for ancestor in exe_dir.ancestors() {
-            let candidate = ancestor.join("validator/appsettings.json");
+            let candidate = ancestor.join("appsettings.json");
             if candidate.is_file() {
                 return Some(candidate);
             }
