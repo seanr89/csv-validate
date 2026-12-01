@@ -271,6 +271,7 @@ fn validation_report_round_trips_through_serde_json() {
             field_errors: 1,
             header_valid: true,
             pass_rate: 50.0,
+            truncated: false,
             errors_by_field: [("Balance".to_string(), 1)].into_iter().collect(),
         }),
         summary: Some(Summary::new(3, 2, 1, "account.csv")),

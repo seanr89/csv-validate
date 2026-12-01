@@ -1,18 +1,22 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::header_validator::{HeaderValidator, HeaderValidatorTrait, split_fields};
 use crate::models::{
     CURRENT_SCHEMA_VERSION, FileConfig, LineResult, RecordResult, ReportStats, Summary,
-    ValidationConfig, ValidationReport,
+    ValidationConfig, ValidationOptions, ValidationProgress, ValidationReport,
 };
 use crate::rules::{
     AllowedValuesFieldRule, FieldRule, LengthFieldRule, RequiredFieldRule, RuleMessageFormatter,
     TypeFieldRule,
 };
 use crate::type_validator::{TypeValidator, TypeValidatorTrait};
+
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// Core validation engine orchestrating header checks and the [`FieldRule`] pipeline.
 pub struct ValidatorService {
@@ -74,35 +78,80 @@ impl ValidatorService {
         file_path: impl AsRef<Path>,
         file_config: &FileConfig,
         summary: Option<&mut Summary>,
-    ) -> std::io::Result<Vec<LineResult>> {
-        let path = file_path.as_ref();
-        let content = fs::read_to_string(path)?;
-        let lines: Vec<&str> = content.lines().collect();
-
-        let mut results = Vec::new();
-        if lines.is_empty() {
-            results.push(LineResult::new(0, false, Some("File is empty".to_string())));
-            populate_summary(summary, path, &results);
-            return Ok(results);
-        }
-
-        if file_config.header_line {
-            results.push(self.process_header(1, lines[0], file_config));
-        }
-
-        for (i, line) in lines.iter().enumerate() {
-            if !should_process_line(file_config, i) {
-                continue;
-            }
-            // Blank lines (e.g. trailing newline or blank spacer lines) carry no record.
-            if line.trim().is_empty() {
-                continue;
-            }
-            results.push(self.process_line((i + 1) as u64, line, file_config));
-        }
-
-        populate_summary(summary, path, &results);
+    ) -> io::Result<Vec<LineResult>> {
+        let (results, truncated) = self.process_file_with_options(
+            file_path.as_ref(),
+            file_config,
+            &ValidationOptions::default(),
+            None,
+            None,
+        )?;
+        populate_summary(summary, file_path.as_ref(), &results, truncated);
         Ok(results)
+    }
+
+    /// Streams and validates `file_path` against `file_config` using `options`,
+    /// cooperative `cancel` flag, and optional incremental `on_progress` callback.
+    ///
+    /// Returns `(results, truncated)` where `truncated` is `true` if validation stopped
+    /// early due to [`ValidationOptions::max_errors`] or cancellation.
+    pub fn process_file_with_options(
+        &self,
+        file_path: impl AsRef<Path>,
+        file_config: &FileConfig,
+        options: &ValidationOptions,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&mut dyn FnMut(ValidationProgress)>,
+    ) -> io::Result<(Vec<LineResult>, bool)> {
+        let path = file_path.as_ref();
+        let use_quoting = options.quoting_override.unwrap_or(file_config.quoting);
+        if use_quoting && file_config.delimiter.len() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "RFC-4180 quoting requires a single-byte ASCII delimiter, got '{}'",
+                    file_config.delimiter
+                ),
+            ));
+        }
+
+        let file = File::open(path)?;
+        let total_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let bytes_read = Arc::new(AtomicU64::new(0));
+        let bom_reader = BomStrippingReader::new(file, Arc::clone(&bytes_read));
+
+        let mut ctx = StreamContext {
+            results: Vec::new(),
+            lines_processed: 0,
+            invalid_lines: 0,
+            truncated: false,
+            options,
+            cancel,
+            on_progress,
+            bytes_read,
+            total_bytes,
+        };
+
+        if ctx.is_cancelled() {
+            ctx.truncated = true;
+            ctx.emit_progress();
+            return Ok((ctx.results, ctx.truncated));
+        }
+
+        if use_quoting {
+            self.process_quoted_stream(bom_reader, file_config, &mut ctx)?;
+        } else {
+            self.process_unquoted_stream(bom_reader, file_config, &mut ctx)?;
+        }
+
+        if ctx.results.is_empty() && !ctx.truncated {
+            ctx.results
+                .push(LineResult::new(0, false, Some("File is empty".to_string())));
+        } else {
+            ctx.emit_progress();
+        }
+
+        Ok((ctx.results, ctx.truncated))
     }
 
     /// Validates `file_path` and constructs a complete [`ValidationReport`] with timing,
@@ -111,16 +160,39 @@ impl ValidatorService {
         &self,
         file_path: impl AsRef<Path>,
         file_config: &FileConfig,
-    ) -> std::io::Result<ValidationReport> {
+    ) -> io::Result<ValidationReport> {
+        self.validate_file_report_with_options(
+            file_path,
+            file_config,
+            &ValidationOptions::default(),
+            None,
+            None,
+        )
+    }
+
+    /// Validates `file_path` with explicit [`ValidationOptions`], cancellation flag,
+    /// and progress callback, returning a complete [`ValidationReport`].
+    pub fn validate_file_report_with_options(
+        &self,
+        file_path: impl AsRef<Path>,
+        file_config: &FileConfig,
+        options: &ValidationOptions,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&mut dyn FnMut(ValidationProgress)>,
+    ) -> io::Result<ValidationReport> {
         let path = file_path.as_ref();
         let file_size_bytes = fs::metadata(path)?.len();
         let mut summary = Summary::new(0, 0, 0, extract_file_name(path));
 
         let started = Instant::now();
-        let lines = self.process_file_with_config(path, file_config, Some(&mut summary))?;
+        let (lines, truncated) =
+            self.process_file_with_options(path, file_config, options, cancel, on_progress)?;
         let duration_ms = started.elapsed().as_millis() as u64;
 
-        let stats = ReportStats::from_lines(&lines, file_config.header_line);
+        populate_summary(Some(&mut summary), path, &lines, truncated);
+        let mut stats = ReportStats::from_lines(&lines, file_config.header_line);
+        stats.truncated = truncated;
+
         Ok(ValidationReport {
             schema_version: CURRENT_SCHEMA_VERSION,
             success: true,
@@ -135,10 +207,188 @@ impl ValidatorService {
         })
     }
 
+    fn process_unquoted_stream<R: Read>(
+        &self,
+        reader: BomStrippingReader<R>,
+        file_config: &FileConfig,
+        ctx: &mut StreamContext<'_, '_>,
+    ) -> io::Result<()> {
+        let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
+        let mut line_buf = String::with_capacity(256);
+        let mut line_count: u64 = 0;
+
+        loop {
+            if ctx.is_cancelled() {
+                ctx.truncated = true;
+                break;
+            }
+
+            line_buf.clear();
+            let read = buf_reader.read_line(&mut line_buf)?;
+            if read == 0 {
+                break;
+            }
+
+            line_count += 1;
+            let trimmed_eol = line_buf.trim_end_matches('\n').trim_end_matches('\r');
+            let is_header = file_config.header_line && line_count == 1;
+
+            if !is_header && trimmed_eol.trim().is_empty() {
+                // Blank lines (e.g. trailing newline or spacer lines) carry no record.
+                continue;
+            }
+
+            if ctx.reached_max_errors() {
+                ctx.truncated = true;
+                break;
+            }
+
+            let line_result = if is_header {
+                self.process_header(1, trimmed_eol, file_config)
+            } else {
+                self.process_line(line_count, trimmed_eol, file_config)
+            };
+            ctx.push_result(line_result);
+
+            ctx.lines_processed += 1;
+            ctx.emit_progress();
+
+            if ctx.is_cancelled() {
+                ctx.truncated = true;
+                break;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn process_quoted_stream<R: Read>(
+        &self,
+        reader: BomStrippingReader<R>,
+        file_config: &FileConfig,
+        ctx: &mut StreamContext<'_, '_>,
+    ) -> io::Result<()> {
+        let delimiter_byte = file_config.delimiter.as_bytes()[0];
+        let mut csv_reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter_byte)
+            .has_headers(false)
+            .flexible(true)
+            .quoting(true)
+            .from_reader(BufReader::with_capacity(64 * 1024, reader));
+
+        let mut record = csv::StringRecord::new();
+        let mut header_seen = false;
+        let mut any_record = false;
+        let mut last_line: u64 = 0;
+        let mut last_err_byte: Option<u64> = None;
+
+        loop {
+            if ctx.is_cancelled() {
+                ctx.truncated = true;
+                break;
+            }
+
+            match csv_reader.read_record(&mut record) {
+                Ok(false) => break,
+                Ok(true) => {
+                    any_record = true;
+                    let phys_line = record.position().map(|p| p.line()).unwrap_or(last_line + 1);
+                    last_line = phys_line;
+
+                    let fields: Vec<&str> = record.iter().collect();
+                    let is_header = file_config.header_line && !header_seen;
+                    if !is_header
+                        && (fields.is_empty()
+                            || (fields.len() == 1
+                                && fields[0].trim().is_empty()
+                                && file_config.validation_configs.len() > 1))
+                    {
+                        continue;
+                    }
+
+                    if ctx.reached_max_errors() {
+                        ctx.truncated = true;
+                        break;
+                    }
+
+                    let line_result = if is_header {
+                        header_seen = true;
+                        self.process_header_fields(phys_line, &fields, file_config)
+                    } else {
+                        self.process_fields(phys_line, &fields, file_config)
+                    };
+                    ctx.push_result(line_result);
+
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+
+                    if ctx.is_cancelled() {
+                        ctx.truncated = true;
+                        break;
+                    }
+                }
+                Err(err) => {
+                    if let csv::ErrorKind::Io(io_err) = err.kind() {
+                        return Err(io::Error::new(io_err.kind(), io_err.to_string()));
+                    }
+                    any_record = true;
+                    if ctx.reached_max_errors() {
+                        ctx.truncated = true;
+                        break;
+                    }
+                    let pos = err.position();
+                    let line_num = pos.map(|p| p.line()).unwrap_or(last_line + 1);
+                    last_line = line_num;
+                    ctx.push_result(LineResult::new(
+                        line_num,
+                        false,
+                        Some(format!("CSV parse error: {err}")),
+                    ));
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+
+                    let byte_pos = pos.map(|p| p.byte());
+                    if byte_pos.is_some() && byte_pos == last_err_byte {
+                        break;
+                    }
+                    last_err_byte = byte_pos;
+
+                    if ctx.is_cancelled() {
+                        ctx.truncated = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !any_record && !ctx.truncated {
+            ctx.results
+                .push(LineResult::new(0, false, Some("File is empty".to_string())));
+        }
+
+        Ok(())
+    }
+
     fn process_header(&self, line_count: u64, line: &str, file_config: &FileConfig) -> LineResult {
         let header_errors = self
             .header_validator
             .validate(line_count, line, file_config);
+        Self::wrap_header_result(line_count, header_errors)
+    }
+
+    fn process_header_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+    ) -> LineResult {
+        let header_errors = self
+            .header_validator
+            .validate_fields(line_count, fields, file_config);
+        Self::wrap_header_result(line_count, header_errors)
+    }
+
+    fn wrap_header_result(line_count: u64, header_errors: Vec<RecordResult>) -> LineResult {
         if header_errors.is_empty() {
             LineResult::new(line_count, true, Some(String::new()))
         } else {
@@ -155,6 +405,19 @@ impl ValidatorService {
         }
 
         let fields = split_fields(line, &file_config.delimiter);
+        self.process_fields(line_count, &fields, file_config)
+    }
+
+    fn process_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+    ) -> LineResult {
+        if fields.is_empty() {
+            return LineResult::new(line_count, false, Some("No fields found".into()));
+        }
+
         let mut result = LineResult::new(line_count, false, Some(String::new()));
 
         for (field_index, field) in fields.iter().enumerate() {
@@ -233,8 +496,112 @@ impl ValidatorService {
     }
 }
 
-fn should_process_line(file_config: &FileConfig, line_index: usize) -> bool {
-    !(line_index == 0 && file_config.header_line)
+struct StreamContext<'a, 'b> {
+    results: Vec<LineResult>,
+    lines_processed: u64,
+    invalid_lines: u64,
+    truncated: bool,
+    options: &'a ValidationOptions,
+    cancel: Option<&'a AtomicBool>,
+    on_progress: Option<&'b mut (dyn FnMut(ValidationProgress) + 'b)>,
+    bytes_read: Arc<AtomicU64>,
+    total_bytes: u64,
+}
+
+impl StreamContext<'_, '_> {
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+
+    fn reached_max_errors(&self) -> bool {
+        self.options
+            .max_errors
+            .is_some_and(|max| self.invalid_lines >= max as u64)
+    }
+
+    fn push_result(&mut self, result: LineResult) {
+        if !result.valid {
+            self.invalid_lines += 1;
+        }
+        self.results.push(result);
+    }
+
+    fn emit_progress(&mut self) {
+        if let Some(cb) = self.on_progress.as_deref_mut() {
+            cb(ValidationProgress {
+                lines_processed: self.lines_processed,
+                bytes_read: self.bytes_read.load(Ordering::Relaxed),
+                total_bytes: self.total_bytes,
+                invalid_lines: self.invalid_lines,
+                truncated: self.truncated,
+            });
+        }
+    }
+}
+
+/// Streaming `Read` adapter that strips a leading UTF-8 BOM (`0xEF 0xBB 0xBF`)
+/// once at stream start while tracking total raw bytes read from the source.
+struct BomStrippingReader<R> {
+    inner: R,
+    probed: bool,
+    pending: [u8; 3],
+    pending_len: usize,
+    pending_pos: usize,
+    bytes_read: Arc<AtomicU64>,
+}
+
+impl<R: Read> BomStrippingReader<R> {
+    fn new(inner: R, bytes_read: Arc<AtomicU64>) -> Self {
+        Self {
+            inner,
+            probed: false,
+            pending: [0; 3],
+            pending_len: 0,
+            pending_pos: 0,
+            bytes_read,
+        }
+    }
+}
+
+impl<R: Read> Read for BomStrippingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        if !self.probed {
+            let mut filled = 0;
+            while filled < UTF8_BOM.len() {
+                match self.inner.read(&mut self.pending[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            self.bytes_read.fetch_add(filled as u64, Ordering::Relaxed);
+            self.probed = true;
+            if filled == UTF8_BOM.len() && self.pending == UTF8_BOM {
+                self.pending_pos = UTF8_BOM.len();
+                self.pending_len = UTF8_BOM.len();
+            } else {
+                self.pending_pos = 0;
+                self.pending_len = filled;
+            }
+        }
+
+        if self.pending_pos < self.pending_len {
+            let avail = self.pending_len - self.pending_pos;
+            let count = avail.min(buf.len());
+            buf[..count].copy_from_slice(&self.pending[self.pending_pos..self.pending_pos + count]);
+            self.pending_pos += count;
+            return Ok(count);
+        }
+
+        let n = self.inner.read(buf)?;
+        self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
 }
 
 fn extract_file_name(path: &Path) -> String {
@@ -245,13 +612,19 @@ fn extract_file_name(path: &Path) -> String {
         .unwrap_or(raw)
 }
 
-fn populate_summary(summary: Option<&mut Summary>, file_path: &Path, results: &[LineResult]) {
+fn populate_summary(
+    summary: Option<&mut Summary>,
+    file_path: &Path,
+    results: &[LineResult],
+    truncated: bool,
+) {
     let Some(summary) = summary else { return };
     summary.file_name = extract_file_name(file_path);
     summary.total_records = results.len() as u64;
     summary.valid_records = results.iter().filter(|r| r.valid).count() as u64;
     summary.invalid_records = results.iter().filter(|r| !r.valid).count() as u64;
     summary.processed_at = Some(chrono::Local::now().to_rfc3339());
+    summary.truncated = truncated;
 }
 
 #[cfg(test)]
@@ -482,5 +855,272 @@ mod tests {
             results[0].records()[0].error_message.as_deref(),
             Some("Custom rule failure")
         );
+    }
+
+    #[test]
+    fn utf8_bom_stripped_on_header_and_headerless_and_bom_only_is_empty() {
+        let svc = ValidatorService::new();
+
+        // BOM before header row
+        let (_d1, bom_header) = write_temp_csv("\u{FEFF}Id,Name\n1,Alice\n");
+        let mut cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Name", "string").with_index(1),
+            ],
+        );
+        let rep1 = svc.validate_file_report(&bom_header, &cfg).unwrap();
+        let stats1 = rep1.stats.unwrap();
+        assert!(stats1.header_valid);
+        assert_eq!(stats1.invalid_lines, 0);
+
+        // BOM before first data row (headerLine: false)
+        cfg.header_line = false;
+        let (_d2, bom_data) = write_temp_csv("\u{FEFF}42,Bob\n");
+        let rep2 = svc.validate_file_report(&bom_data, &cfg).unwrap();
+        let stats2 = rep2.stats.unwrap();
+        assert_eq!(stats2.data_lines, 1);
+        assert_eq!(stats2.invalid_lines, 0);
+
+        // BOM-only file behaves as empty
+        let (_d3, bom_only) = write_temp_csv("\u{FEFF}");
+        let res3 = svc.process_file_with_config(&bom_only, &cfg, None).unwrap();
+        assert_eq!(res3.len(), 1);
+        assert_eq!(res3[0].line_count, 0);
+        assert!(!res3[0].valid);
+        assert_eq!(res3[0].message.as_deref(), Some("File is empty"));
+
+        // BOM works with RFC-4180 quoting enabled too
+        cfg.header_line = true;
+        cfg.quoting = true;
+        let rep4 = svc.validate_file_report(&bom_header, &cfg).unwrap();
+        assert_eq!(rep4.stats.unwrap().invalid_lines, 0);
+    }
+
+    #[test]
+    fn rfc4180_quoting_handles_delimiters_escaped_quotes_multiline_and_headers() {
+        let csv_data = "\
+\"Id\",\"Name, Title\",\"Notes\"
+1,\"Doe, \"\"Jane\"\"\",\"first line
+second line\"
+2,Plain,bad_int_next
+";
+        let (_dir, path) = write_temp_csv(csv_data);
+        let mut cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Name, Title", "string").with_index(1),
+                ValidationConfig::new("Notes", "string").with_index(2),
+            ],
+        );
+        cfg.quoting = true;
+
+        let svc = ValidatorService::new();
+        let rep = svc.validate_file_report(&path, &cfg).unwrap();
+        let stats = rep.stats.unwrap();
+        assert!(stats.header_valid);
+        assert_eq!(stats.data_lines, 2);
+        assert_eq!(stats.invalid_lines, 0);
+        // Header is line 1, multiline record starts at physical line 2 (spans lines 2..=3),
+        // third record starts at physical line 4.
+        let line_nums: Vec<u64> = rep.lines.iter().map(|l| l.line_count).collect();
+        assert_eq!(line_nums, vec![1, 2, 4]);
+
+        // Also test quoting_override when spec quoting == false
+        cfg.quoting = false;
+        let opts = ValidationOptions {
+            quoting_override: Some(true),
+            ..Default::default()
+        };
+        let rep_override = svc
+            .validate_file_report_with_options(&path, &cfg, &opts, None, None)
+            .unwrap();
+        assert_eq!(rep_override.stats.unwrap().invalid_lines, 0);
+    }
+
+    #[test]
+    fn rfc4180_quoting_preserves_short_row_and_blank_line_rules() {
+        // Both empty blank lines (\n) and whitespace-only lines are skipped;
+        // short rows still fail even when trailing columns are nullable.
+        let csv_data = "Id,Note\n1,\"\"\n\n   \n2\n";
+        let (_dir, path) = write_temp_csv(csv_data);
+        let mut cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Note", "string")
+                    .with_index(1)
+                    .with_nullable(true),
+            ],
+        );
+        cfg.quoting = true;
+
+        let svc = ValidatorService::new();
+        let rep = svc.validate_file_report(&path, &cfg).unwrap();
+        assert_eq!(rep.lines.len(), 3); // header + 2 data rows
+        assert!(rep.lines[0].valid);
+        assert!(rep.lines[1].valid); // explicit "" empty nullable field passes
+        assert!(!rep.lines[2].valid); // short row fails even though Note is nullable
+    }
+
+    #[test]
+    fn rfc4180_quoting_rejects_multibyte_delimiter() {
+        let (_dir, path) = write_temp_csv("A§B\n1§2\n");
+        let mut cfg = FileConfig::new(
+            "test",
+            "§",
+            true,
+            vec![
+                ValidationConfig::new("A", "int").with_index(0),
+                ValidationConfig::new("B", "int").with_index(1),
+            ],
+        );
+        cfg.quoting = true;
+
+        let err = ValidatorService::new()
+            .validate_file_report(&path, &cfg)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("single-byte ASCII delimiter"));
+    }
+
+    #[test]
+    fn max_errors_truncates_only_when_more_rows_remain() {
+        let (_dir, path) = write_temp_csv("Id\nbad1\n10\nbad2\nbad3\n20\n");
+        let cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![ValidationConfig::new("Id", "int").with_index(0)],
+        );
+        let svc = ValidatorService::new();
+
+        // Stop after 2 errors while more rows remain -> truncated = true
+        let opts = ValidationOptions {
+            max_errors: Some(2),
+            quoting_override: None,
+        };
+        let rep = svc
+            .validate_file_report_with_options(&path, &cfg, &opts, None, None)
+            .unwrap();
+        let stats = rep.stats.unwrap();
+        assert!(stats.truncated);
+        assert_eq!(stats.invalid_lines, 2);
+        assert!(rep.summary.unwrap().truncated);
+
+        // Error cap equal to total errors with no further data rows -> truncated = false
+        let (_d_exact, exact_path) = write_temp_csv("Id\nbad1\n10\nbad2\nbad3\n\n");
+        let opts_exact = ValidationOptions {
+            max_errors: Some(3),
+            quoting_override: None,
+        };
+        let rep_exact = svc
+            .validate_file_report_with_options(&exact_path, &cfg, &opts_exact, None, None)
+            .unwrap();
+        let stats_exact = rep_exact.stats.unwrap();
+        assert!(!stats_exact.truncated);
+        assert_eq!(stats_exact.invalid_lines, 3);
+    }
+
+    #[test]
+    fn cancellation_stops_streaming_and_marks_truncated() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("many.csv");
+        {
+            let mut f = io::BufWriter::new(File::create(&path).unwrap());
+            writeln!(f, "Id").unwrap();
+            for i in 1..=500 {
+                writeln!(f, "{i}").unwrap();
+            }
+        }
+        let cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![ValidationConfig::new("Id", "int").with_index(0)],
+        );
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0u64;
+        let rep = ValidatorService::new()
+            .validate_file_report_with_options(
+                &path,
+                &cfg,
+                &ValidationOptions::default(),
+                Some(&cancel),
+                Some(&mut |p| {
+                    seen = p.lines_processed;
+                    if p.lines_processed >= 25 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }),
+            )
+            .unwrap();
+        let stats = rep.stats.unwrap();
+        assert!(stats.truncated);
+        assert!(seen >= 25);
+        assert!(stats.total_lines < 501);
+    }
+
+    #[test]
+    fn streaming_large_file_reports_monotonic_progress() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large_100k.csv");
+        {
+            let mut f = io::BufWriter::new(File::create(&path).unwrap());
+            writeln!(f, "Id,Code").unwrap();
+            for i in 0..100_000u64 {
+                writeln!(f, "{i},ABC").unwrap();
+            }
+        }
+        let cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Code", "string")
+                    .with_index(1)
+                    .with_min_length(Some(3))
+                    .with_max_length(Some(3)),
+            ],
+        );
+
+        let cancel = AtomicBool::new(false);
+        let mut last_lines = 0u64;
+        let mut last_bytes = 0u64;
+        let mut callbacks = 0u64;
+        let rep = ValidatorService::new()
+            .validate_file_report_with_options(
+                &path,
+                &cfg,
+                &ValidationOptions::default(),
+                Some(&cancel),
+                Some(&mut |p| {
+                    assert!(p.lines_processed >= last_lines);
+                    assert!(p.bytes_read >= last_bytes);
+                    last_lines = p.lines_processed;
+                    last_bytes = p.bytes_read;
+                    callbacks += 1;
+                }),
+            )
+            .unwrap();
+
+        let stats = rep.stats.unwrap();
+        assert!(!stats.truncated);
+        assert_eq!(stats.data_lines, 100_000);
+        assert_eq!(stats.invalid_lines, 0);
+        assert_eq!(last_lines, 100_001);
+        assert_eq!(last_bytes, rep.file_size_bytes);
+        assert!(callbacks > 100_000);
     }
 }
