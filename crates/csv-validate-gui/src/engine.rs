@@ -4,11 +4,13 @@
 //! sidecar process discovery, runtime dependencies, and JSON IPC overhead.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, Result, bail};
 use csv_validate_core::{
     CURRENT_SCHEMA_VERSION, SPEC_DIR_ENV, SpecDescriptor, SpecListReport, SpecificationSelector,
-    ValidationReport, ValidatorService, resolve_specifications_directory,
+    ValidationOptions, ValidationProgress, ValidationReport, ValidatorService,
+    resolve_specifications_directory,
 };
 
 /// In-process validation engine backed by [`csv_validate_core`].
@@ -70,6 +72,7 @@ impl Engine {
                     file_type: cfg.file_type.clone(),
                     delimiter: cfg.delimiter.clone(),
                     header_line: cfg.header_line,
+                    quoting: cfg.quoting,
                     columns,
                 }
             })
@@ -91,6 +94,20 @@ impl Engine {
 
     /// Validate `file` against `spec` in-process, returning the structured [`ValidationReport`].
     pub fn validate(&self, spec: &str, file: &Path) -> Result<ValidationReport> {
+        let cancel = AtomicBool::new(false);
+        self.validate_with_progress(spec, file, &ValidationOptions::default(), &cancel, |_| {})
+    }
+
+    /// Validate `file` against `spec` in-process with options, cooperative cancellation,
+    /// and an incremental progress callback.
+    pub fn validate_with_progress(
+        &self,
+        spec: &str,
+        file: &Path,
+        options: &ValidationOptions,
+        cancel: &AtomicBool,
+        mut on_progress: impl FnMut(ValidationProgress),
+    ) -> Result<ValidationReport> {
         if !file.is_file() {
             bail!("File not found: {}", file.display());
         }
@@ -106,7 +123,13 @@ impl Engine {
         }
 
         ValidatorService::new()
-            .validate_file_report(file, config)
+            .validate_file_report_with_options(
+                file,
+                config,
+                options,
+                Some(cancel),
+                Some(&mut on_progress),
+            )
             .with_context(|| format!("Unable to validate '{}'", file.display()))
     }
 }
@@ -185,5 +208,40 @@ mod tests {
                 .to_string()
                 .contains("Unknown specification 'nope'")
         );
+    }
+
+    #[test]
+    fn validate_with_progress_reports_and_supports_cancellation() {
+        let specs = create_temp_specs_dir();
+        let engine = Engine::from_spec_dir(specs.path()).unwrap();
+
+        let csv_path = specs.path().join("bulk.csv");
+        let mut body = String::from("AccountId|Balance\n");
+        for i in 0..100 {
+            body.push_str(&format!("acc-{i}|10.00\n"));
+        }
+        fs::write(&csv_path, body).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let mut updates = 0usize;
+        let report = engine
+            .validate_with_progress(
+                "account",
+                &csv_path,
+                &ValidationOptions::default(),
+                &cancel,
+                |p| {
+                    updates += 1;
+                    if p.lines_processed >= 10 {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                },
+            )
+            .unwrap();
+
+        assert!(updates >= 10);
+        let stats = report.stats.unwrap();
+        assert!(stats.truncated);
+        assert!(stats.data_lines < 100);
     }
 }

@@ -40,6 +40,17 @@ pub fn scan_for_null_or_extra_columns(
 /// Abstraction for header line validation.
 pub trait HeaderValidatorTrait: Send + Sync {
     fn validate(&self, line_count: u64, line: &str, file_config: &FileConfig) -> Vec<RecordResult>;
+
+    /// Validates pre-split header fields (e.g., from an RFC-4180 CSV parser).
+    fn validate_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+    ) -> Vec<RecordResult> {
+        let joined = fields.join(&file_config.delimiter);
+        self.validate(line_count, &joined, file_config)
+    }
 }
 
 /// Validates delimited header lines against a [`FileConfig`] specification.
@@ -57,14 +68,24 @@ impl HeaderValidator {
         line: &str,
         file_config: &FileConfig,
     ) -> Vec<RecordResult> {
-        let mut results = Vec::new();
         let fields = split_fields(line, &file_config.delimiter);
+        self.validate_fields(line_count, &fields, file_config)
+    }
+
+    /// Validates pre-split header field slices without re-splitting on delimiters.
+    pub fn validate_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+    ) -> Vec<RecordResult> {
+        let mut results = Vec::new();
 
         scan_for_null_or_extra_columns(
             line_count,
             file_config,
             &mut results,
-            &fields,
+            fields,
             file_config.validation_configs.len(),
         );
 
@@ -93,6 +114,15 @@ impl HeaderValidator {
 impl HeaderValidatorTrait for HeaderValidator {
     fn validate(&self, line_count: u64, line: &str, file_config: &FileConfig) -> Vec<RecordResult> {
         HeaderValidator::validate(self, line_count, line, file_config)
+    }
+
+    fn validate_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+    ) -> Vec<RecordResult> {
+        HeaderValidator::validate_fields(self, line_count, fields, file_config)
     }
 }
 

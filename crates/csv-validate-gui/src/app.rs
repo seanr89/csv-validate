@@ -1,6 +1,8 @@
 //! egui/eframe user interface for the `csv-validate` desktop client.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -11,7 +13,9 @@ use eframe::egui::{
 
 use csv_validate_gui::engine::Engine;
 use csv_validate_gui::inspector::{self, ErrorFilter, ErrorRow};
-use csv_validate_gui::model::{ReportStats, SpecDescriptor, ValidationReport};
+use csv_validate_gui::model::{
+    ReportStats, SpecDescriptor, ValidationOptions, ValidationProgress, ValidationReport,
+};
 use csv_validate_gui::{export, format_bytes, format_count, guess_spec};
 
 const GREEN: Color32 = Color32::from_rgb(46, 160, 67);
@@ -23,6 +27,7 @@ const FILE_EXTENSIONS: [&str; 6] = ["csv", "tsv", "txt", "psv", "dat", "dsv"];
 
 enum Msg {
     Specs(Result<Vec<SpecDescriptor>, String>),
+    Progress(ValidationProgress),
     Validated {
         result: Result<Box<ValidationReport>, String>,
         elapsed: Duration,
@@ -41,6 +46,8 @@ enum RunState {
         started: Instant,
         spec: String,
         file: PathBuf,
+        progress: Option<ValidationProgress>,
+        cancel: Arc<AtomicBool>,
     },
     Done {
         report: Box<ValidationReport>,
@@ -169,18 +176,41 @@ impl ClientApp {
         let engine = engine.clone();
         let spec = spec.clone();
         let path = file.path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         self.run = RunState::Running {
             started: Instant::now(),
             spec: spec.clone(),
             file: path.clone(),
+            progress: None,
+            cancel,
         };
         self.status = None;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let started = Instant::now();
+            let mut last_sent: Option<(u64, Instant)> = None;
             let result = engine
-                .validate(&spec, &path)
+                .validate_with_progress(
+                    &spec,
+                    &path,
+                    &ValidationOptions::default(),
+                    &worker_cancel,
+                    |p| {
+                        let now = Instant::now();
+                        let should_send = p.truncated
+                            || last_sent.is_none_or(|(last_lines, last_at)| {
+                                p.lines_processed.saturating_sub(last_lines) >= 2_000
+                                    || now.duration_since(last_at) >= Duration::from_millis(50)
+                            });
+                        if should_send {
+                            last_sent = Some((p.lines_processed, now));
+                            let _ = tx.send(Msg::Progress(p));
+                            ctx.request_repaint();
+                        }
+                    },
+                )
                 .map(Box::new)
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::Validated {
@@ -207,20 +237,25 @@ impl ClientApp {
                     }
                 }
                 Msg::Specs(Err(err)) => self.specs_state = SpecsState::Failed(err),
+                Msg::Progress(p) => {
+                    if let RunState::Running { progress, .. } = &mut self.run {
+                        *progress = Some(p);
+                    }
+                }
                 Msg::Validated {
                     result: Ok(report),
                     elapsed,
                 } => {
                     self.inspector.reset();
                     let has_errors = report.stats.as_ref().is_some_and(|s| s.invalid_lines > 0);
-                    self.status = Some((
-                        if has_errors {
-                            "Validation finished with errors".into()
-                        } else {
-                            "Validation passed".into()
-                        },
-                        !has_errors,
-                    ));
+                    let truncated = report.stats.as_ref().is_some_and(|s| s.truncated);
+                    let status_msg = match (has_errors, truncated) {
+                        (true, true) => "Validation stopped early with errors (truncated)",
+                        (false, true) => "Validation cancelled before completion (truncated)",
+                        (true, false) => "Validation finished with errors",
+                        (false, false) => "Validation passed",
+                    };
+                    self.status = Some((status_msg.into(), !has_errors && !truncated));
                     self.run = RunState::Done { report, elapsed };
                     self.tab = Tab::Summary;
                 }
@@ -465,8 +500,11 @@ impl ClientApp {
                     started,
                     spec,
                     file,
+                    progress,
+                    cancel,
                 } = &self.run
                 {
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(format!(
@@ -476,6 +514,37 @@ impl ClientApp {
                             started.elapsed().as_secs_f32()
                         ));
                     });
+                    if let Some(p) = progress {
+                        if p.total_bytes > 0 {
+                            let frac = (p.bytes_read as f32 / p.total_bytes as f32).clamp(0.0, 1.0);
+                            ui.add(egui::ProgressBar::new(frac).show_percentage());
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "{} rows · {} / {} · {} invalid",
+                                format_count(p.lines_processed),
+                                format_bytes(p.bytes_read),
+                                format_bytes(p.total_bytes),
+                                format_count(p.invalid_lines),
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    let cancelling = cancel.load(Ordering::Relaxed);
+                    if ui
+                        .add_enabled(
+                            !cancelling,
+                            egui::Button::new(if cancelling {
+                                "Cancelling…"
+                            } else {
+                                "Cancel"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
                     ctx.request_repaint_after(Duration::from_millis(100));
                 }
             });
@@ -558,6 +627,15 @@ impl ClientApp {
                         .show(ui, |ui| {
                             ui.label(RichText::new(text).strong().color(Color32::WHITE))
                         });
+                    if stats.truncated {
+                        egui::Frame::new()
+                            .fill(AMBER)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("TRUNCATED").strong().color(Color32::WHITE))
+                            });
+                    }
                     let name = report
                         .summary
                         .as_ref()

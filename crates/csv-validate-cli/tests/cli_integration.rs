@@ -284,3 +284,101 @@ fn missing_required_flag_emits_json_error_and_exit_two() {
             .contains("Missing required argument '--file <path>'")
     );
 }
+
+#[test]
+fn validate_max_errors_stops_early_and_marks_truncated() {
+    let temp = tempfile::tempdir().unwrap();
+    let bad_row = "68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|not_decimal";
+    let file = write_account_file(temp.path(), &[bad_row, bad_row, bad_row, bad_row]);
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .arg("--max-errors")
+        .arg("2")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json["stats"]["invalidLines"], 2);
+    assert_eq!(json["stats"]["truncated"], true);
+    assert_eq!(json["summary"]["truncated"], true);
+}
+
+#[test]
+fn validate_max_errors_zero_returns_exit_two() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write_account_file(
+        temp.path(),
+        &[
+            "68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|10.00",
+        ],
+    );
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .arg("--max-errors")
+        .arg("0")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], false);
+    assert!(json["error"].as_str().unwrap().contains("--max-errors"));
+}
+
+#[test]
+fn validate_quoting_flag_handles_rfc4180_quoted_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(
+        spec_dir.join("Note_Spec.json"),
+        r#"{
+            "fileType": "note",
+            "delimiter": ",",
+            "headerLine": true,
+            "validationConfigs": [
+                { "name": "Id", "type": "int", "index": 0, "isNullable": false },
+                { "name": "Comment", "type": "string", "index": 1, "isNullable": false }
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let csv_file = temp.path().join("notes.csv");
+    fs::write(
+        &csv_file,
+        "\u{FEFF}Id,Comment\n1,\"Hello, \"\"World\"\"\"\n2,\"Multi\nline\"\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .arg("--spec")
+        .arg("note")
+        .arg("--file")
+        .arg(&csv_file)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .arg("--quoting")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["success"], true);
+    assert_eq!(json["stats"]["dataLines"], 2);
+    assert_eq!(json["stats"]["invalidLines"], 0);
+}

@@ -21,6 +21,8 @@ struct RawFileConfig {
     header_line: bool,
     #[serde(default, alias = "hasFooter", alias = "HasFooter")]
     has_footer: bool,
+    #[serde(default, alias = "quoting", alias = "Quoting")]
+    quoting: bool,
     #[serde(alias = "validationConfigs", alias = "ValidationConfigs")]
     validation_configs: Option<Vec<Option<RawValidationConfig>>>,
 }
@@ -317,6 +319,7 @@ fn validate_raw_file_config(path: &Path, raw: RawFileConfig) -> Option<FileConfi
         delimiter,
         header_line: raw.header_line,
         has_footer: raw.has_footer,
+        quoting: raw.quoting,
         validation_configs,
     })
 }
@@ -406,5 +409,20 @@ mod tests {
             selector.get_file_config("ValidType").unwrap().delimiter,
             "\t"
         );
+        assert!(!selector.get_file_config("ValidType").unwrap().quoting);
+    }
+
+    #[test]
+    fn loads_optional_quoting_flag_from_spec() {
+        let dir = setup_test_dir();
+        fs::write(
+            dir.path().join("QuotedSpec.json"),
+            r#"{"fileType":"QuotedCsv","delimiter":",","headerLine":true,"quoting":true,"validationConfigs":[{"name":"Col1","type":"string","index":0}]}"#,
+        )
+        .unwrap();
+
+        let selector = SpecificationSelector::from_directory(dir.path());
+        let cfg = selector.get_file_config("QuotedCsv").unwrap();
+        assert!(cfg.quoting);
     }
 }

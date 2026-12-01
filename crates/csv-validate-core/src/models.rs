@@ -117,6 +117,8 @@ pub struct FileConfig {
     pub header_line: bool,
     #[serde(default, alias = "HasFooter")]
     pub has_footer: bool,
+    #[serde(default, alias = "Quoting")]
+    pub quoting: bool,
     #[serde(default, alias = "ValidationConfigs")]
     pub validation_configs: Vec<ValidationConfig>,
 }
@@ -133,9 +135,29 @@ impl FileConfig {
             delimiter: delimiter.into(),
             header_line,
             has_footer: false,
+            quoting: false,
             validation_configs,
         }
     }
+}
+
+/// Optional runtime overrides and limits applied during file validation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValidationOptions {
+    /// Stop validation once this many invalid lines have been recorded.
+    pub max_errors: Option<usize>,
+    /// Override `FileConfig::quoting` (`Some(true)` forces RFC-4180 CSV parsing).
+    pub quoting_override: Option<bool>,
+}
+
+/// Incremental progress snapshot reported during streaming file validation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ValidationProgress {
+    pub lines_processed: u64,
+    pub bytes_read: u64,
+    pub total_bytes: u64,
+    pub invalid_lines: u64,
+    pub truncated: bool,
 }
 
 /// Validation result for an individual field or line-level check.
@@ -240,6 +262,8 @@ pub struct Summary {
     pub invalid_records: u64,
     pub file_name: String,
     pub processed_at: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 impl Summary {
@@ -255,6 +279,7 @@ impl Summary {
             invalid_records,
             file_name: file_name.into(),
             processed_at: Some(chrono::Local::now().to_rfc3339()),
+            truncated: false,
         }
     }
 }
@@ -284,6 +309,8 @@ pub struct ReportStats {
     pub field_errors: u64,
     pub header_valid: bool,
     pub pass_rate: f64,
+    #[serde(default)]
+    pub truncated: bool,
     #[serde(default)]
     pub errors_by_field: IndexMap<String, u64>,
 }
@@ -344,6 +371,7 @@ impl ReportStats {
             field_errors: failed_records.len() as u64,
             header_valid,
             pass_rate,
+            truncated: false,
             errors_by_field,
         }
     }
@@ -438,6 +466,8 @@ pub struct SpecDescriptor {
     pub delimiter: String,
     #[serde(default)]
     pub header_line: bool,
+    #[serde(default)]
+    pub quoting: bool,
     #[serde(default)]
     pub columns: Vec<ColumnSpec>,
 }

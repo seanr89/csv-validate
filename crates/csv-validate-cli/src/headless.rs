@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use csv_validate_core::{
     CURRENT_SCHEMA_VERSION, SpecDescriptor, SpecListReport, SpecificationSelector,
-    ValidationReport, ValidatorService,
+    ValidationOptions, ValidationReport, ValidatorService,
 };
 use serde::Serialize;
 
@@ -20,7 +20,7 @@ pub const EXIT_ERROR: i32 = 2;
 pub const USAGE: &str = "\
 Headless usage:
   csv-validate --list-specs [--spec-dir <dir>] [--output <path>]
-  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>]
+  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
 
@@ -56,6 +56,14 @@ pub struct CliArgs {
     #[arg(long)]
     pub help_headless: bool,
 
+    /// Stop validating after recording N invalid lines (marks stats.truncated = true).
+    #[arg(long, value_name = "N")]
+    pub max_errors: Option<usize>,
+
+    /// Force RFC-4180 CSV quote parsing (overrides specification quoting setting).
+    #[arg(long)]
+    pub quoting: bool,
+
     /// Optional path to appsettings.json configuration for interactive mode.
     #[arg(long, value_name = "path")]
     pub config: Option<PathBuf>,
@@ -82,6 +90,8 @@ pub struct HeadlessOptions {
     pub file_path: Option<String>,
     pub spec_directory: Option<String>,
     pub output_path: Option<String>,
+    pub max_errors: Option<usize>,
+    pub quoting: bool,
     pub error: Option<String>,
 }
 
@@ -93,6 +103,8 @@ impl Default for HeadlessOptions {
             file_path: None,
             spec_directory: None,
             output_path: None,
+            max_errors: None,
+            quoting: false,
             error: None,
         }
     }
@@ -136,6 +148,22 @@ impl HeadlessOptions {
                 "--output" => {
                     options.output_path = read_value(&args, &mut i, "--output", &mut options.error);
                 }
+                "--max-errors" => {
+                    if let Some(raw) = read_value(&args, &mut i, "--max-errors", &mut options.error)
+                    {
+                        match raw.parse::<usize>() {
+                            Ok(n) if n >= 1 => options.max_errors = Some(n),
+                            _ => {
+                                if options.error.is_none() {
+                                    options.error = Some(format!(
+                                        "Invalid value '{raw}' for '--max-errors': must be a positive integer (>= 1)."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                "--quoting" => options.quoting = true,
                 _ => {}
             }
             i += 1;
@@ -164,7 +192,11 @@ impl HeadlessOptions {
             {
                 options.error = Some("Missing required argument '--file <path>'.".into());
             }
-        } else if options.spec_directory.is_some() || options.output_path.is_some() {
+        } else if options.spec_directory.is_some()
+            || options.output_path.is_some()
+            || options.max_errors.is_some()
+            || options.quoting
+        {
             options.command = HeadlessCommand::Help;
             if options.error.is_none() {
                 options.error = Some(
@@ -260,6 +292,7 @@ impl<'a> HeadlessRunner<'a> {
                     file_type: cfg.file_type.clone(),
                     delimiter: cfg.delimiter.clone(),
                     header_line: cfg.header_line,
+                    quoting: cfg.quoting,
                     columns,
                 }
             })
@@ -309,10 +342,18 @@ impl<'a> HeadlessRunner<'a> {
             return self.emit_report(options, &payload, EXIT_ERROR);
         }
 
-        match self
-            .validator_service
-            .validate_file_report(&file_path, &config)
-        {
+        let validation_options = ValidationOptions {
+            max_errors: options.max_errors,
+            quoting_override: options.quoting.then_some(true),
+        };
+
+        match self.validator_service.validate_file_report_with_options(
+            &file_path,
+            &config,
+            &validation_options,
+            None,
+            None,
+        ) {
             Ok(report) => {
                 let invalid = report.stats.as_ref().map_or(0, |s| s.invalid_lines);
                 let exit = if invalid > 0 {
@@ -323,7 +364,12 @@ impl<'a> HeadlessRunner<'a> {
                 self.emit_report(options, &report, exit)
             }
             Err(err) => {
-                let payload = failure_report(options, format!("Unable to read file: {err}"));
+                let msg = if err.kind() == std::io::ErrorKind::InvalidInput {
+                    err.to_string()
+                } else {
+                    format!("Unable to read file: {err}")
+                };
+                let payload = failure_report(options, msg);
                 self.emit_report(options, &payload, EXIT_ERROR)
             }
         }
@@ -480,5 +526,42 @@ mod tests {
         let opts = HeadlessOptions::parse(["--help-headless"]);
         assert_eq!(opts.command, HeadlessCommand::Help);
         assert!(opts.error.is_none());
+    }
+
+    #[test]
+    fn parse_max_errors_and_quoting_flags() {
+        let opts = HeadlessOptions::parse([
+            "--spec",
+            "account",
+            "--file",
+            "a.csv",
+            "--max-errors",
+            "25",
+            "--quoting",
+        ]);
+        assert_eq!(opts.command, HeadlessCommand::Validate);
+        assert_eq!(opts.max_errors, Some(25));
+        assert!(opts.quoting);
+        assert!(opts.error.is_none());
+
+        for bad in ["0", "abc", "-5"] {
+            let err_opts = HeadlessOptions::parse([
+                "--spec",
+                "account",
+                "--file",
+                "a.csv",
+                "--max-errors",
+                bad,
+            ]);
+            assert_eq!(err_opts.command, HeadlessCommand::Validate);
+            assert!(
+                err_opts.error.as_deref().unwrap().contains("--max-errors"),
+                "bad value '{bad}' should set error"
+            );
+        }
+
+        let quoting_only = HeadlessOptions::parse(["--quoting"]);
+        assert_eq!(quoting_only.command, HeadlessCommand::Help);
+        assert!(quoting_only.error.is_some());
     }
 }
