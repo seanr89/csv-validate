@@ -112,4 +112,24 @@ mod tests {
         let center_alpha = icon.rgba[((128 * 256 + 128) * 4) + 3];
         assert_eq!(center_alpha, 255);
     }
+
+    #[test]
+    fn guess_spec_tie_breaks_by_longest_match_and_ignores_empty_specs() {
+        let specs = ["account", "account_summary", ""];
+        assert_eq!(
+            guess_spec("account_summary_2025.csv", specs),
+            Some("account_summary")
+        );
+        assert_eq!(guess_spec("ACCOUNT.CSV", specs), Some("account"));
+        assert_eq!(guess_spec("other.csv", specs), None);
+    }
+
+    #[test]
+    fn formats_bytes_and_counts_edge_cases() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+        assert_eq!(format_count(1_000_000_000), "1,000,000,000");
+    }
 }

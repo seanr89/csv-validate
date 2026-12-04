@@ -625,4 +625,52 @@ mod tests {
         assert!(json.get("error").unwrap().is_null());
         assert!(json.get("stats").unwrap().is_null());
     }
+
+    #[test]
+    fn summary_display_formats_with_and_without_timestamp() {
+        let mut summary = Summary {
+            total_records: 10,
+            valid_records: 8,
+            invalid_records: 2,
+            file_name: "sample.csv".into(),
+            processed_at: Some("2025-01-01T00:00:00Z".into()),
+            truncated: false,
+        };
+        assert_eq!(
+            summary.to_string(),
+            "Total Records: 10, Valid Records: 8, Invalid Records: 2, File Name: sample.csv, Processed At: 2025-01-01T00:00:00Z"
+        );
+
+        summary.processed_at = None;
+        assert_eq!(
+            summary.to_string(),
+            "Total Records: 10, Valid Records: 8, Invalid Records: 2, File Name: sample.csv, Processed At: "
+        );
+    }
+
+    #[test]
+    fn report_stats_and_throughput_handle_empty_and_zero_duration_cases() {
+        let empty_with_header = ReportStats::from_lines(&[], true);
+        assert!(!empty_with_header.header_valid);
+        assert_eq!(empty_with_header.data_lines, 0);
+        assert_eq!(empty_with_header.pass_rate, 0.0);
+
+        let empty_headerless = ReportStats::from_lines(&[], false);
+        assert!(empty_headerless.header_valid);
+        assert_eq!(empty_headerless.data_lines, 0);
+        assert_eq!(empty_headerless.pass_rate, 0.0);
+
+        let header_only =
+            ReportStats::from_lines(&[LineResult::new(1, true, Some(String::new()))], true);
+        assert!(header_only.header_valid);
+        assert_eq!(header_only.data_lines, 0);
+        assert_eq!(header_only.pass_rate, 0.0);
+
+        let mut report = ValidationReport::default();
+        assert_eq!(report.throughput(), None);
+
+        report.stats = Some(header_only);
+        report.duration_ms = 0;
+        assert_eq!(report.throughput(), None);
+    }
 }

@@ -746,4 +746,108 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn parses_two_digit_and_single_digit_years() {
+        // <= 49 maps to 2000..=2049; >= 50 maps to 1950..=1999.
+        // Leap-year checks verify the century mapping: 2000 & 2024 & 1996 are leap years;
+        // 1950, 1999, and 2049 are not.
+        assert!(parse_dotnet_datetime_exact("24-02-29", "yy-MM-dd"));
+        assert!(parse_dotnet_datetime_exact("00-02-29", "yy-MM-dd"));
+        assert!(!parse_dotnet_datetime_exact("49-02-29", "yy-MM-dd"));
+        assert!(parse_dotnet_datetime_exact("49-12-31", "yy-MM-dd"));
+        assert!(parse_dotnet_datetime_exact("50-01-01", "yy-MM-dd"));
+        assert!(!parse_dotnet_datetime_exact("50-02-29", "yy-MM-dd"));
+        assert!(parse_dotnet_datetime_exact("96-02-29", "yy-MM-dd"));
+        assert!(!parse_dotnet_datetime_exact("99-02-29", "yy-MM-dd"));
+
+        assert!(parse_dotnet_datetime_exact("2025-05-18", "y-MM-dd"));
+        assert!(!parse_dotnet_datetime_exact("0-05-18", "y-MM-dd"));
+    }
+
+    #[test]
+    fn parses_optional_and_strict_fractional_seconds() {
+        assert!(parse_dotnet_datetime_exact("12:00:00", "HH:mm:ssFFF"));
+        assert!(parse_dotnet_datetime_exact("12:00:00.5", "HH:mm:ss.FFF"));
+        assert!(parse_dotnet_datetime_exact(
+            "12:00:00.1234567",
+            "HH:mm:ss.FFFFFFF"
+        ));
+        assert!(!parse_dotnet_datetime_exact("12:00:00.12", "HH:mm:ss.fff"));
+        assert!(parse_dotnet_datetime_exact("12:00:00.123", "HH:mm:ss.fff"));
+    }
+
+    #[test]
+    fn parses_short_timezone_offsets_and_unspecified_kind() {
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+02",
+            "yyyy-MM-ddTHH:mm:sszz"
+        ));
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59-14",
+            "yyyy-MM-ddTHH:mm:sszz"
+        ));
+        assert!(!parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+15",
+            "yyyy-MM-ddTHH:mm:sszz"
+        ));
+        assert!(!parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+2",
+            "yyyy-MM-ddTHH:mm:sszz"
+        ));
+
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+2",
+            "yyyy-MM-ddTHH:mm:ssz"
+        ));
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59-09",
+            "yyyy-MM-ddTHH:mm:ssz"
+        ));
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+14",
+            "yyyy-MM-ddTHH:mm:ssz"
+        ));
+        assert!(!parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+15",
+            "yyyy-MM-ddTHH:mm:ssz"
+        ));
+        assert!(!parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:5902",
+            "yyyy-MM-ddTHH:mm:ssz"
+        ));
+
+        // K accepts empty trailing string (DateTimeKind.Unspecified), Z, or ±HH:mm.
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59",
+            "yyyy-MM-ddTHH:mm:ssK"
+        ));
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59Z",
+            "yyyy-MM-ddTHH:mm:ssK"
+        ));
+        assert!(parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+05:30",
+            "yyyy-MM-ddTHH:mm:ssK"
+        ));
+        assert!(!parse_dotnet_datetime_exact(
+            "2025-05-18T14:30:59+25:00",
+            "yyyy-MM-ddTHH:mm:ssK"
+        ));
+    }
+
+    #[test]
+    fn parses_12h_and_24h_ampm_combinations() {
+        assert!(parse_dotnet_datetime_exact("12:00 AM", "hh:mm tt"));
+        assert!(parse_dotnet_datetime_exact("12:30 PM", "hh:mm tt"));
+        assert!(parse_dotnet_datetime_exact("12:00", "hh:mm"));
+        assert!(parse_dotnet_datetime_exact("2:30 P", "h:mm t"));
+        assert!(parse_dotnet_datetime_exact("2:30 a", "h:mm t"));
+        assert!(!parse_dotnet_datetime_exact("00:00 AM", "hh:mm tt"));
+
+        assert!(parse_dotnet_datetime_exact("09:00 AM", "HH:mm tt"));
+        assert!(parse_dotnet_datetime_exact("14:00 PM", "HH:mm tt"));
+        assert!(!parse_dotnet_datetime_exact("14:00 AM", "HH:mm tt"));
+        assert!(!parse_dotnet_datetime_exact("09:00 PM", "HH:mm tt"));
+    }
 }

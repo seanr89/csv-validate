@@ -380,4 +380,31 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn write_rejects_empty_and_multibyte_delimiters() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = FileWriter::new();
+        let records = [RecordResult::line(1, "Key", true, None)];
+
+        for bad_delim in ["", "||", "§"] {
+            let err_write = writer
+                .write_to_file(&records, "bad.csv", true, bad_delim, Some(root.path()))
+                .unwrap_err();
+            assert!(matches!(
+                err_write,
+                WriterError::InvalidDelimiter(ref d) if d == bad_delim
+            ));
+            assert!(err_write.to_string().contains("Invalid delimiter"));
+
+            let err_append = writer
+                .try_write_or_append_records(&records, "bad.csv", Some(root.path()), bad_delim)
+                .unwrap_err();
+            assert!(matches!(
+                err_append,
+                WriterError::InvalidDelimiter(ref d) if d == bad_delim
+            ));
+            assert!(err_append.to_string().contains("Invalid delimiter"));
+        }
+    }
 }
