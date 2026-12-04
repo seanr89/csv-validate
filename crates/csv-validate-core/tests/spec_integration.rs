@@ -648,3 +648,62 @@ fn file_writer_end_to_end_csv_and_json_export() {
         serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
     assert_eq!(parsed.len(), 2);
 }
+
+#[test]
+fn repo_specifications_load_cleanly_with_schema_present() {
+    let spec_dir = resolve_specifications_directory(None);
+    let schema_path = spec_dir.join("spec.schema.json");
+    assert!(schema_path.is_file());
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&schema_path).unwrap()).unwrap();
+    assert_eq!(
+        schema["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert!(schema["properties"]["mapByHeader"].is_object());
+    assert!(schema["$defs"]["validationConfig"]["properties"]["type"]["enum"].is_array());
+
+    let selector = SpecificationSelector::from_directory(&spec_dir);
+    assert!(
+        selector.load_errors().is_empty(),
+        "unexpected spec load errors: {:?}",
+        selector.load_errors()
+    );
+}
+
+#[test]
+fn account_reordered_headers_fail_positional_and_pass_mapped_and_reject_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let reordered = write_temp_file(
+        &dir,
+        "reordered.csv",
+        "Balance|CustomerId|AccountId|AccountType|AccountStatus|OpenDate|Currency\n\
+         1250.50|4fa5727b-2403-b7ee-758d-18c0c636ad0f|68b8a813-0813-4883-f927-b0f4fed9769b|Current|Active|2024-01-15|GBP\n",
+    );
+
+    let mut spec = load_repo_spec("Account_Spec.json");
+    let svc = ValidatorService::new();
+
+    // Positional mode fails header validation
+    let rep_pos = svc.validate_file_report(&reordered, &spec).unwrap();
+    assert!(!rep_pos.stats.unwrap().header_valid);
+
+    // Header-mapped mode succeeds
+    spec.map_by_header = true;
+    let rep_mapped = svc.validate_file_report(&reordered, &spec).unwrap();
+    let stats_mapped = rep_mapped.stats.unwrap();
+    assert!(stats_mapped.header_valid);
+    assert_eq!(stats_mapped.invalid_lines, 0);
+
+    // Duplicate header fails in positional mode
+    let duplicate = write_temp_file(
+        &dir,
+        "duplicate.csv",
+        "AccountId|AccountId|AccountType|AccountStatus|OpenDate|Currency|Balance\n\
+         68b8a813-0813-4883-f927-b0f4fed9769b|4fa5727b-2403-b7ee-758d-18c0c636ad0f|Current|Active|2024-01-15|GBP|1250.50\n",
+    );
+    spec.map_by_header = false;
+    let rep_dup = svc.validate_file_report(&duplicate, &spec).unwrap();
+    assert!(!rep_dup.stats.unwrap().header_valid);
+}

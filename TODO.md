@@ -10,13 +10,13 @@ Project backlog and completed milestones for `csv-validate`.
 - [x] Cross-platform `egui` desktop client calling `csv-validate-core` in-process with drag-and-drop, error inspector, and standalone macOS `.app`/`.dmg` packaging
 - [x] Differential parity verification and Release throughput benchmarks against the former `.NET` engine
 - [x] Pure-Rust GitHub Actions CI matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`)
+- [x] Enforce positional header validation, duplicate header detection, load-time spec validation, and variable column order (`mapByHeader` / `--map-by-header`) (#12)
 
 ## Features & Enhancements
 - [ ] Add support for custom field validation rules (e.g., regex, numeric range bounds)
 - [ ] Add streaming line reader (`BufReader`) optimization for multi-gigabyte files in `ValidatorService`
 - [ ] Add configuration for default date/datetime formats in `appsettings.json` / TOML config
 - [ ] Add structured logging configuration (`tracing` / `RUST_LOG`) and optional log file output
-- [ ] Add support for validating files with variable column order (header-to-index mapping)
 
 ## Bugs (Resolved)
 - [x] Empty file handling (`File is empty` line result)

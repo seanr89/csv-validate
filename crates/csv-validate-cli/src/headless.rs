@@ -20,7 +20,7 @@ pub const EXIT_ERROR: i32 = 2;
 pub const USAGE: &str = "\
 Headless usage:
   csv-validate --list-specs [--spec-dir <dir>] [--output <path>]
-  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting]
+  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
 
@@ -64,6 +64,10 @@ pub struct CliArgs {
     #[arg(long)]
     pub quoting: bool,
 
+    /// Map data columns by header name instead of fixed index (requires headerLine: true).
+    #[arg(long)]
+    pub map_by_header: bool,
+
     /// Optional path to appsettings.json configuration for interactive mode.
     #[arg(long, value_name = "path")]
     pub config: Option<PathBuf>,
@@ -92,6 +96,7 @@ pub struct HeadlessOptions {
     pub output_path: Option<String>,
     pub max_errors: Option<usize>,
     pub quoting: bool,
+    pub map_by_header: bool,
     pub error: Option<String>,
 }
 
@@ -105,6 +110,7 @@ impl Default for HeadlessOptions {
             output_path: None,
             max_errors: None,
             quoting: false,
+            map_by_header: false,
             error: None,
         }
     }
@@ -164,6 +170,7 @@ impl HeadlessOptions {
                     }
                 }
                 "--quoting" => options.quoting = true,
+                "--map-by-header" => options.map_by_header = true,
                 _ => {}
             }
             i += 1;
@@ -196,6 +203,7 @@ impl HeadlessOptions {
             || options.output_path.is_some()
             || options.max_errors.is_some()
             || options.quoting
+            || options.map_by_header
         {
             options.command = HeadlessCommand::Help;
             if options.error.is_none() {
@@ -293,6 +301,7 @@ impl<'a> HeadlessRunner<'a> {
                     delimiter: cfg.delimiter.clone(),
                     header_line: cfg.header_line,
                     quoting: cfg.quoting,
+                    map_by_header: cfg.map_by_header,
                     columns,
                 }
             })
@@ -345,6 +354,7 @@ impl<'a> HeadlessRunner<'a> {
         let validation_options = ValidationOptions {
             max_errors: options.max_errors,
             quoting_override: options.quoting.then_some(true),
+            map_by_header_override: options.map_by_header.then_some(true),
         };
 
         match self.validator_service.validate_file_report_with_options(
@@ -563,5 +573,18 @@ mod tests {
         let quoting_only = HeadlessOptions::parse(["--quoting"]);
         assert_eq!(quoting_only.command, HeadlessCommand::Help);
         assert!(quoting_only.error.is_some());
+    }
+
+    #[test]
+    fn parse_map_by_header_flag() {
+        let opts =
+            HeadlessOptions::parse(["--spec", "account", "--file", "a.csv", "--map-by-header"]);
+        assert_eq!(opts.command, HeadlessCommand::Validate);
+        assert!(opts.map_by_header);
+        assert!(opts.error.is_none());
+
+        let map_only = HeadlessOptions::parse(["--map-by-header"]);
+        assert_eq!(map_only.command, HeadlessCommand::Help);
+        assert!(map_only.error.is_some());
     }
 }
