@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="tileBg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2B40"/>
+      <stop offset="100%" stop-color="#0E1623"/>
+    </linearGradient>
+    <linearGradient id="tileBorder" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="headerBg" x1="220" y1="216" x2="768" y2="342" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A90FF"/>
+      <stop offset="55%" stop-color="#3884FF"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="badgeBg" x1="610" y1="580" x2="815" y2="835" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3CC35B"/>
+      <stop offset="55%" stop-color="#2EA043"/>
+      <stop offset="100%" stop-color="#1D7B32"/>
+    </linearGradient>
+    <filter id="tileShadow" x="40" y="60" width="944" height="944" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+    <filter id="cardShadow" x="180" y="190" width="628" height="652" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#040812" flood-opacity="0.45"/>
+    </filter>
+    <filter id="badgeShadow" x="520" y="520" width="384" height="384" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#040812" flood-opacity="0.5"/>
+    </filter>
+    <clipPath id="sheetClip">
+      <rect x="220" y="216" width="548" height="572" rx="44" ry="44"/>
+    </clipPath>
+  </defs>
+
+  <!-- macOS HIG squircle tile (824x824 centered in 1024x1024 canvas) -->
+  <g filter="url(#tileShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#tileBg)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" ry="183.5" stroke="url(#tileBorder)" stroke-width="3"/>
+
+  <!-- Elevated CSV sheet -->
+  <g filter="url(#cardShadow)">
+    <rect x="220" y="216" width="548" height="572" rx="44" ry="44" fill="#F8FAFC"/>
+  </g>
+
+  <g clip-path="url(#sheetClip)">
+    <!-- Accent header bar -->
+    <rect x="220" y="216" width="548" height="126" fill="url(#headerBg)"/>
+
+    <!-- Header column pill labels -->
+    <rect x="252" y="266" width="110" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.92"/>
+    <rect x="435" y="266" width="114" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.92"/>
+    <rect x="618" y="266" width="96" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.92"/>
+
+    <!-- Grid dividers -->
+    <line x1="220" y1="490" x2="768" y2="490" stroke="#CBD5E1" stroke-width="6"/>
+    <line x1="220" y1="638" x2="768" y2="638" stroke="#CBD5E1" stroke-width="6"/>
+    <line x1="403" y1="342" x2="403" y2="788" stroke="#CBD5E1" stroke-width="6"/>
+    <line x1="586" y1="342" x2="586" y2="788" stroke="#CBD5E1" stroke-width="6"/>
+
+    <!-- Row 1 data cells -->
+    <rect x="252" y="402" width="110" height="28" rx="14" fill="#475569"/>
+    <rect x="435" y="402" width="116" height="28" rx="14" fill="#94A3B8"/>
+    <rect x="618" y="402" width="104" height="28" rx="14" fill="#94A3B8"/>
+
+    <!-- Row 2 data cells -->
+    <rect x="252" y="550" width="96" height="28" rx="14" fill="#475569"/>
+    <rect x="435" y="550" width="120" height="28" rx="14" fill="#94A3B8"/>
+    <rect x="618" y="550" width="88" height="28" rx="14" fill="#94A3B8"/>
+
+    <!-- Row 3 data cells -->
+    <rect x="252" y="698" width="114" height="28" rx="14" fill="#475569"/>
+    <rect x="435" y="698" width="90" height="28" rx="14" fill="#94A3B8"/>
+    <rect x="618" y="698" width="96" height="28" rx="14" fill="#94A3B8"/>
+  </g>
+
+  <!-- Sheet subtle inner border -->
+  <rect x="221" y="217" width="546" height="570" rx="43" ry="43" stroke="#FFFFFF" stroke-opacity="0.5" stroke-width="2"/>
+
+  <!-- Validation checkmark badge -->
+  <g filter="url(#badgeShadow)">
+    <circle cx="712" cy="708" r="168" fill="#111A2B"/>
+    <circle cx="712" cy="708" r="146" fill="url(#badgeBg)"/>
+    <circle cx="712" cy="708" r="144.5" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="3"/>
+    <path d="M 642 710 L 690 758 L 786 660" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -9,6 +9,15 @@ pub mod engine;
 pub mod export;
 pub mod inspector;
 
+/// Embedded 256×256 RGBA PNG application icon used for native window and dock chrome.
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon-256.png");
+
+/// Decode the embedded application icon into [`eframe::egui::IconData`].
+pub fn load_app_icon() -> Result<eframe::egui::IconData, String> {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG)
+        .map_err(|err| format!("failed to decode embedded application icon: {err}"))
+}
+
 /// Format a byte count for display (e.g. `1.5 MB`).
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
@@ -89,5 +98,18 @@ mod tests {
             Some("customer")
         );
         assert_eq!(guess_spec("random.csv", specs), None);
+    }
+
+    #[test]
+    fn loads_embedded_app_icon() {
+        let icon = load_app_icon().expect("embedded icon should decode");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        // Outer corners should be transparent per macOS HIG safe-area padding.
+        assert_eq!(icon.rgba[3], 0);
+        // Center pixel should be opaque.
+        let center_alpha = icon.rgba[((128 * 256 + 128) * 4) + 3];
+        assert_eq!(center_alpha, 255);
     }
 }

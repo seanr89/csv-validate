@@ -83,6 +83,14 @@ chmod +x "$APP_DIR/Contents/MacOS/$BIN_NAME"
 # --- Specifications ----------------------------------------------------------
 cp "$SPECS_SRC"/*.json "$APP_DIR/Contents/Resources/specifications/"
 
+# --- Application Icon (.icns) ------------------------------------------------
+echo "==> Generating AppIcon.icns"
+"$SCRIPT_DIR/generate-icons.sh" --out "$APP_DIR/Contents/Resources/AppIcon.icns"
+if [[ ! -s "$APP_DIR/Contents/Resources/AppIcon.icns" ]]; then
+  echo "Failed to generate $APP_DIR/Contents/Resources/AppIcon.icns" >&2
+  exit 1
+fi
+
 # --- Info.plist --------------------------------------------------------------
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -95,6 +103,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleExecutable</key><string>$BIN_NAME</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -103,6 +112,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <array>
     <dict>
       <key>CFBundleTypeName</key><string>Delimited text file</string>
+      <key>CFBundleTypeIconFile</key><string>AppIcon</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key>
@@ -117,9 +127,13 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
+
 # Ad-hoc sign so Gatekeeper allows local launches (use a Developer ID for distribution).
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  echo "==> Ad-hoc signing $APP_DIR"
+  codesign --force --deep --sign - "$APP_DIR"
+  codesign --verify --deep --strict "$APP_DIR"
 fi
 
 echo "==> Smoke test: bundled $BIN_NAME --smoke-test"
@@ -134,7 +148,37 @@ if [[ $MAKE_DMG -eq 1 ]]; then
   DMG="$OUT_DIR/csv-validate-$VERSION-macos-$ARCH.dmg"
   echo "==> Creating $DMG"
   rm -f "$DMG"
-  hdiutil create -volname "$APP_NAME" -srcfolder "$APP_DIR" -ov -format UDZO "$DMG" >/dev/null
+
+  DMG_TMP_DIR="$(mktemp -d)"
+  MOUNT_POINT=""
+  cleanup_dmg() {
+    if [[ -n "${MOUNT_POINT:-}" ]] && [[ -d "$MOUNT_POINT" ]]; then
+      hdiutil detach -force "$MOUNT_POINT" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$DMG_TMP_DIR"
+  }
+  trap cleanup_dmg EXIT
+
+  STAGE_DIR="$DMG_TMP_DIR/stage"
+  RW_DMG="$DMG_TMP_DIR/temp.dmg"
+  MOUNT_POINT="$DMG_TMP_DIR/mnt"
+  mkdir -p "$STAGE_DIR" "$MOUNT_POINT"
+
+  ditto "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
+  ln -s /Applications "$STAGE_DIR/Applications"
+  cp "$APP_DIR/Contents/Resources/AppIcon.icns" "$STAGE_DIR/.VolumeIcon.icns"
+
+  hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE_DIR" -fs HFS+ -format UDRW -ov "$RW_DMG" >/dev/null
+  hdiutil attach -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MOUNT_POINT" "$RW_DMG" >/dev/null
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$MOUNT_POINT"
+  fi
+  sync
+  hdiutil detach "$MOUNT_POINT" >/dev/null || hdiutil detach -force "$MOUNT_POINT" >/dev/null
+  MOUNT_POINT=""
+
+  hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
+  hdiutil verify "$DMG" >/dev/null
 fi
 
 echo "==> Done: $APP_DIR"

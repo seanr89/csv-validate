@@ -109,4 +109,15 @@ jobs:
           key: ${{ runner.os }}-bundle-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Bundle & Smoke-Test macOS App
-        run: ./scripts/bundle-macos.sh
+        run: ./scripts/bundle-macos.sh --dmg
+
+      - name: Verify macOS Bundle & DMG
+        run: |
+          test -s "dist/CSV Validate.app/Contents/Resources/AppIcon.icns"
+          plutil -lint "dist/CSV Validate.app/Contents/Info.plist"
+          grep -q '<key>CFBundleIconFile</key><string>AppIcon</string>' "dist/CSV Validate.app/Contents/Info.plist"
+          codesign --verify --deep --strict "dist/CSV Validate.app"
+          "dist/CSV Validate.app/Contents/MacOS/csv-validate-gui" --smoke-test | grep -q '"fileType"'
+          DMG_PATH="$(ls dist/csv-validate-*-macos-*.dmg | head -n 1)"
+          test -s "$DMG_PATH"
+          hdiutil verify "$DMG_PATH"
