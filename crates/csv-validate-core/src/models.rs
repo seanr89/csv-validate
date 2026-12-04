@@ -119,6 +119,8 @@ pub struct FileConfig {
     pub has_footer: bool,
     #[serde(default, alias = "Quoting")]
     pub quoting: bool,
+    #[serde(default, alias = "MapByHeader")]
+    pub map_by_header: bool,
     #[serde(default, alias = "ValidationConfigs")]
     pub validation_configs: Vec<ValidationConfig>,
 }
@@ -136,6 +138,7 @@ impl FileConfig {
             header_line,
             has_footer: false,
             quoting: false,
+            map_by_header: false,
             validation_configs,
         }
     }
@@ -148,6 +151,8 @@ pub struct ValidationOptions {
     pub max_errors: Option<usize>,
     /// Override `FileConfig::quoting` (`Some(true)` forces RFC-4180 CSV parsing).
     pub quoting_override: Option<bool>,
+    /// Override `FileConfig::map_by_header` (`Some(true)` enables header-to-column mapping).
+    pub map_by_header_override: Option<bool>,
 }
 
 /// Incremental progress snapshot reported during streaming file validation.
@@ -468,6 +473,8 @@ pub struct SpecDescriptor {
     pub header_line: bool,
     #[serde(default)]
     pub quoting: bool,
+    #[serde(default)]
+    pub map_by_header: bool,
     #[serde(default)]
     pub columns: Vec<ColumnSpec>,
 }

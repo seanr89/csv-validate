@@ -73,6 +73,7 @@ impl Engine {
                     delimiter: cfg.delimiter.clone(),
                     header_line: cfg.header_line,
                     quoting: cfg.quoting,
+                    map_by_header: cfg.map_by_header,
                     columns,
                 }
             })

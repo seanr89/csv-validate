@@ -382,3 +382,102 @@ fn validate_quoting_flag_handles_rfc4180_quoted_fields() {
     assert_eq!(json["stats"]["dataLines"], 2);
     assert_eq!(json["stats"]["invalidLines"], 0);
 }
+
+#[test]
+fn validate_reordered_headers_fail_by_default_and_pass_with_map_by_header() {
+    let temp = tempfile::tempdir().unwrap();
+    let csv_file = temp.path().join("reordered_account.csv");
+    fs::write(
+        &csv_file,
+        "Balance|CustomerId|AccountId|AccountType|AccountStatus|OpenDate|Currency\n\
+         1250.50|4fa5727b-2403-b7ee-758d-18c0c636ad0f|68b8a813-0813-4883-f927-b0f4fed9769b|Current|Active|2024-01-15|GBP\n",
+    )
+    .unwrap();
+
+    // Positional default rejects reordered headers (exit 1)
+    let out_pos = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&csv_file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .output()
+        .unwrap();
+
+    assert_eq!(out_pos.status.code(), Some(1));
+    let json_pos: Value = serde_json::from_slice(&out_pos.stdout).unwrap();
+    assert_eq!(json_pos["success"], true);
+    assert_eq!(json_pos["stats"]["headerValid"], false);
+
+    // --map-by-header maps columns by header name (exit 0)
+    let out_mapped = Command::new(bin())
+        .arg("--spec")
+        .arg("account")
+        .arg("--file")
+        .arg(&csv_file)
+        .arg("--spec-dir")
+        .arg(specs_dir())
+        .arg("--map-by-header")
+        .output()
+        .unwrap();
+
+    assert_eq!(out_mapped.status.code(), Some(0));
+    let json_mapped: Value = serde_json::from_slice(&out_mapped.stdout).unwrap();
+    assert_eq!(json_mapped["success"], true);
+    assert_eq!(json_mapped["stats"]["headerValid"], true);
+    assert_eq!(json_mapped["stats"]["invalidLines"], 0);
+}
+
+#[test]
+fn map_by_header_on_headerless_spec_returns_exit_two_and_list_specs_includes_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(
+        spec_dir.join("NoHeader_Spec.json"),
+        r#"{
+            "fileType": "noheader",
+            "delimiter": ",",
+            "headerLine": false,
+            "validationConfigs": [
+                { "name": "Id", "type": "int", "index": 0, "isNullable": false }
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let list_out = Command::new(bin())
+        .arg("--list-specs")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(list_out.status.code(), Some(0));
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["specs"][0]["mapByHeader"], false);
+
+    let csv_file = temp.path().join("data.csv");
+    fs::write(&csv_file, "1\n").unwrap();
+
+    let val_out = Command::new(bin())
+        .arg("--spec")
+        .arg("noheader")
+        .arg("--file")
+        .arg(&csv_file)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .arg("--map-by-header")
+        .output()
+        .unwrap();
+
+    assert_eq!(val_out.status.code(), Some(2));
+    let val_json: Value = serde_json::from_slice(&val_out.stdout).unwrap();
+    assert_eq!(val_json["success"], false);
+    assert!(
+        val_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("headerLine: true")
+    );
+}

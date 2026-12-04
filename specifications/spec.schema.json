@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/seanr89/csv-validate/main/specifications/spec.schema.json",
+  "title": "csv-validate File Specification",
+  "description": "JSON specification schema for validating delimited files in csv-validate.",
+  "type": "object",
+  "required": ["fileType", "delimiter", "validationConfigs"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional reference to this JSON Schema file."
+    },
+    "fileType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for this file specification (used with --spec and interactive selection)."
+    },
+    "delimiter": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Field separator character or sequence (e.g. ',', '|', '\\t')."
+    },
+    "headerLine": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether the first line of input files contains column headers."
+    },
+    "hasFooter": {
+      "type": "boolean",
+      "default": false,
+      "description": "Reserved flag indicating whether input files contain a footer line."
+    },
+    "quoting": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable RFC-4180 CSV quote parsing (requires a single-byte ASCII delimiter)."
+    },
+    "mapByHeader": {
+      "type": "boolean",
+      "default": false,
+      "description": "Map data columns by header name rather than fixed index (requires headerLine: true)."
+    },
+    "validationConfigs": {
+      "type": "array",
+      "description": "Ordered column validation definitions with contiguous 0-based indices.",
+      "items": {
+        "$ref": "#/$defs/validationConfig"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "mapByHeader": { "const": true }
+    },
+    "required": ["mapByHeader"]
+  },
+  "then": {
+    "properties": {
+      "headerLine": { "const": true }
+    },
+    "required": ["headerLine"]
+  },
+  "$defs": {
+    "validationConfig": {
+      "type": "object",
+      "required": ["name", "type", "index"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Column header name (matched case-insensitively; must be unique within the spec)."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["int", "string", "bool", "date", "datetime", "double", "decimal"],
+          "description": "Culture-invariant data type enforced for non-empty values."
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0-based positional column index (must form a contiguous 0..N-1 range across all columns)."
+        },
+        "isNullable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow empty field values ('') when the column delimiter is present."
+        },
+        "minLength": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Minimum character count for non-empty values."
+        },
+        "maxLength": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Maximum character count for non-empty values."
+        },
+        "allowedValues": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          },
+          "description": "Exhaustive list of permitted exact string values (when non-empty)."
+        },
+        "formats": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": ".NET-compatible custom date/datetime format strings for date and datetime columns."
+        },
+        "errorMessage": {
+          "type": ["string", "null"],
+          "description": "Optional custom message appended to field validation error details."
+        }
+      }
+    }
+  }
+}

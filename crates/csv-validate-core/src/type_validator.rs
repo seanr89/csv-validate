@@ -11,6 +11,17 @@ pub const DEFAULT_DATETIME_FORMATS: [&str; 3] = [
     "dd/MM/yyyy HH:mm:ss",
 ];
 
+/// All supported column type names (matched case-insensitively).
+pub const SUPPORTED_TYPES: [&str; 7] = [
+    "int", "string", "bool", "date", "datetime", "double", "decimal",
+];
+
+/// Returns `true` if `kind` matches a supported column type name (case-insensitively).
+pub fn is_supported_type(kind: &str) -> bool {
+    let lower = kind.trim().to_ascii_lowercase();
+    SUPPORTED_TYPES.contains(&lower.as_str())
+}
+
 /// Abstraction for culture-invariant field type validation.
 pub trait TypeValidatorTrait: Send + Sync {
     fn validate_type(&self, value: &str, expected_type: &str, formats: Option<&[String]>) -> bool;

@@ -38,6 +38,79 @@ struct ParsedParts {
     nanosecond: Option<u32>,
 }
 
+/// Validates whether `format` is syntactically valid for [`parse_dotnet_datetime_exact`].
+///
+/// Rejects empty/whitespace-only strings, unterminated quoted literals, trailing
+/// unescaped backslashes, unsupported specifier repetition counts, and literal-only
+/// format strings containing no date/time specifier tokens.
+pub fn is_valid_dotnet_format(format: &str) -> bool {
+    if format.trim().is_empty() {
+        return false;
+    }
+
+    let fmt_chars: Vec<char> = format.chars().collect();
+    let mut fi = 0;
+    let mut has_token = false;
+
+    while fi < fmt_chars.len() {
+        let ch = fmt_chars[fi];
+
+        match ch {
+            '\'' | '"' => {
+                let quote = ch;
+                fi += 1;
+                let mut closed = false;
+                while fi < fmt_chars.len() {
+                    let c = fmt_chars[fi];
+                    fi += 1;
+                    if c == quote {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            '\\' => {
+                fi += 1;
+                if fi >= fmt_chars.len() {
+                    return false;
+                }
+                fi += 1;
+            }
+            'y' | 'M' | 'd' | 'H' | 'h' | 'm' | 's' | 'f' | 'F' | 't' | 'z' => {
+                let start = fi;
+                while fi < fmt_chars.len() && fmt_chars[fi] == ch {
+                    fi += 1;
+                }
+                let count = fi - start;
+                let valid_count = match ch {
+                    'y' => matches!(count, 1 | 2 | 4),
+                    'M' => (1..=4).contains(&count),
+                    'd' | 'H' | 'h' | 'm' | 's' | 't' => (1..=2).contains(&count),
+                    'f' | 'F' => (1..=7).contains(&count),
+                    'z' => (1..=3).contains(&count),
+                    _ => false,
+                };
+                if !valid_count {
+                    return false;
+                }
+                has_token = true;
+            }
+            'K' => {
+                fi += 1;
+                has_token = true;
+            }
+            _ => {
+                fi += 1;
+            }
+        }
+    }
+
+    has_token
+}
+
 /// Parses `value` strictly against a .NET custom date/time `format` string using
 /// `CultureInfo.InvariantCulture` and `DateTimeStyles.None` semantics.
 ///
@@ -623,5 +696,54 @@ mod tests {
             "2025-05-18T10:20:30",
             r"yyyy-MM-dd\THH:mm:ss"
         ));
+    }
+
+    #[test]
+    fn validates_dotnet_format_syntax() {
+        for valid in [
+            "yyyy-MM-dd",
+            "MM/dd/yyyy",
+            "dd/MM/yyyy",
+            "yyyy-M-d",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ss.fffzzz",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            r"yyyy-MM-dd\THH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ssK",
+            "dd-MMM-yyyy hh:mm tt",
+            "MMMM dd, yyyy",
+            "yy",
+            "y",
+        ] {
+            assert!(is_valid_dotnet_format(valid), "expected valid: {valid}");
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "---",
+            "bar",
+            "123",
+            "yyyyy-MM-dd",
+            "yyy-MM-dd",
+            "ddd-MM-yyyy",
+            "MMMMM",
+            "HHH:mm",
+            "hhh:mm",
+            "mmm",
+            "sss",
+            "ttt",
+            "zzzz",
+            "yyyy-MM-dd.ffffffff",
+            "yyyy-MM-dd.FFFFFFFF",
+            "yyyy-'unterminated",
+            "yyyy-\"unterminated",
+            "yyyy-MM-dd\\",
+        ] {
+            assert!(
+                !is_valid_dotnet_format(invalid),
+                "expected invalid: {invalid}"
+            );
+        }
     }
 }

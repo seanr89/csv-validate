@@ -1,4 +1,5 @@
 {
+    "$schema": "./spec.schema.json",
     "fileType": "account",
     "delimiter": "|",
     "headerLine": true,

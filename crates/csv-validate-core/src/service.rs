@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -115,6 +116,16 @@ impl ValidatorService {
             ));
         }
 
+        let use_map_by_header = options
+            .map_by_header_override
+            .unwrap_or(file_config.map_by_header);
+        if use_map_by_header && !file_config.header_line {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Header-mapped column order requires headerLine: true",
+            ));
+        }
+
         let file = File::open(path)?;
         let total_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
         let bytes_read = Arc::new(AtomicU64::new(0));
@@ -139,9 +150,9 @@ impl ValidatorService {
         }
 
         if use_quoting {
-            self.process_quoted_stream(bom_reader, file_config, &mut ctx)?;
+            self.process_quoted_stream(bom_reader, file_config, use_map_by_header, &mut ctx)?;
         } else {
-            self.process_unquoted_stream(bom_reader, file_config, &mut ctx)?;
+            self.process_unquoted_stream(bom_reader, file_config, use_map_by_header, &mut ctx)?;
         }
 
         if ctx.results.is_empty() && !ctx.truncated {
@@ -211,11 +222,13 @@ impl ValidatorService {
         &self,
         reader: BomStrippingReader<R>,
         file_config: &FileConfig,
+        use_map_by_header: bool,
         ctx: &mut StreamContext<'_, '_>,
     ) -> io::Result<()> {
         let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
         let mut line_buf = String::with_capacity(256);
         let mut line_count: u64 = 0;
+        let mut column_mapping: Option<ColumnMapping> = None;
 
         loop {
             if ctx.is_cancelled() {
@@ -244,9 +257,18 @@ impl ValidatorService {
             }
 
             let line_result = if is_header {
-                self.process_header(1, trimmed_eol, file_config)
+                let fields = split_fields(trimmed_eol, &file_config.delimiter);
+                if use_map_by_header {
+                    column_mapping = Some(ColumnMapping::from_header_fields(&fields, file_config));
+                }
+                self.process_header_fields_with_mode(1, &fields, file_config, use_map_by_header)
             } else {
-                self.process_line(line_count, trimmed_eol, file_config)
+                self.process_line(
+                    line_count,
+                    trimmed_eol,
+                    file_config,
+                    column_mapping.as_ref(),
+                )
             };
             ctx.push_result(line_result);
 
@@ -266,6 +288,7 @@ impl ValidatorService {
         &self,
         reader: BomStrippingReader<R>,
         file_config: &FileConfig,
+        use_map_by_header: bool,
         ctx: &mut StreamContext<'_, '_>,
     ) -> io::Result<()> {
         let delimiter_byte = file_config.delimiter.as_bytes()[0];
@@ -278,6 +301,7 @@ impl ValidatorService {
 
         let mut record = csv::StringRecord::new();
         let mut header_seen = false;
+        let mut column_mapping: Option<ColumnMapping> = None;
         let mut any_record = false;
         let mut last_line: u64 = 0;
         let mut last_err_byte: Option<u64> = None;
@@ -313,9 +337,23 @@ impl ValidatorService {
 
                     let line_result = if is_header {
                         header_seen = true;
-                        self.process_header_fields(phys_line, &fields, file_config)
+                        if use_map_by_header {
+                            column_mapping =
+                                Some(ColumnMapping::from_header_fields(&fields, file_config));
+                        }
+                        self.process_header_fields_with_mode(
+                            phys_line,
+                            &fields,
+                            file_config,
+                            use_map_by_header,
+                        )
                     } else {
-                        self.process_fields(phys_line, &fields, file_config)
+                        self.process_fields(
+                            phys_line,
+                            &fields,
+                            file_config,
+                            column_mapping.as_ref(),
+                        )
                     };
                     ctx.push_result(line_result);
 
@@ -369,22 +407,19 @@ impl ValidatorService {
         Ok(())
     }
 
-    fn process_header(&self, line_count: u64, line: &str, file_config: &FileConfig) -> LineResult {
-        let header_errors = self
-            .header_validator
-            .validate(line_count, line, file_config);
-        Self::wrap_header_result(line_count, header_errors)
-    }
-
-    fn process_header_fields(
+    fn process_header_fields_with_mode(
         &self,
         line_count: u64,
         fields: &[&str],
         file_config: &FileConfig,
+        map_by_header: bool,
     ) -> LineResult {
-        let header_errors = self
-            .header_validator
-            .validate_fields(line_count, fields, file_config);
+        let header_errors = self.header_validator.validate_fields_with_mode(
+            line_count,
+            fields,
+            file_config,
+            map_by_header,
+        );
         Self::wrap_header_result(line_count, header_errors)
     }
 
@@ -399,13 +434,19 @@ impl ValidatorService {
         }
     }
 
-    fn process_line(&self, line_count: u64, line: &str, file_config: &FileConfig) -> LineResult {
+    fn process_line(
+        &self,
+        line_count: u64,
+        line: &str,
+        file_config: &FileConfig,
+        column_mapping: Option<&ColumnMapping>,
+    ) -> LineResult {
         if line.trim().is_empty() {
             return LineResult::new(line_count, false, Some("No fields found".into()));
         }
 
         let fields = split_fields(line, &file_config.delimiter);
-        self.process_fields(line_count, &fields, file_config)
+        self.process_fields(line_count, &fields, file_config, column_mapping)
     }
 
     fn process_fields(
@@ -413,58 +454,121 @@ impl ValidatorService {
         line_count: u64,
         fields: &[&str],
         file_config: &FileConfig,
+        column_mapping: Option<&ColumnMapping>,
     ) -> LineResult {
         if fields.is_empty() {
             return LineResult::new(line_count, false, Some("No fields found".into()));
         }
 
         let mut result = LineResult::new(line_count, false, Some(String::new()));
+        let mut extra_messages: Vec<String> = Vec::new();
 
         for (field_index, field) in fields.iter().enumerate() {
             let idx_i32 = field_index as i32;
-            let Some(validation_config) = file_config
+            if let Some(mapping) = column_mapping {
+                if field_index < mapping.by_file_index.len() {
+                    if let Some(cfg_idx) = mapping.by_file_index[field_index] {
+                        self.validate_field(
+                            line_count,
+                            idx_i32,
+                            field,
+                            &file_config.validation_configs[cfg_idx],
+                            &mut result,
+                        );
+                    }
+                } else {
+                    let msg = format!("Field index {field_index} not found in validation configs");
+                    extra_messages.push(msg.clone());
+                    result.add_record_result(Some(RecordResult {
+                        line_count,
+                        field_index: Some(idx_i32),
+                        field_name: None,
+                        key: (*field).to_string(),
+                        valid: false,
+                        error_message: Some(msg),
+                    }));
+                }
+            } else if let Some(validation_config) = file_config
                 .validation_configs
                 .iter()
                 .find(|v| v.index == idx_i32)
-            else {
-                return LineResult::new(
+            {
+                self.validate_field(line_count, idx_i32, field, validation_config, &mut result);
+            } else {
+                let msg = format!("Field index {field_index} not found in validation configs");
+                extra_messages.push(msg.clone());
+                result.add_record_result(Some(RecordResult {
                     line_count,
-                    false,
-                    Some(format!(
-                        "Field index {field_index} not found in validation configs"
-                    )),
-                );
-            };
-
-            self.validate_field(line_count, idx_i32, field, validation_config, &mut result);
+                    field_index: Some(idx_i32),
+                    field_name: None,
+                    key: (*field).to_string(),
+                    valid: false,
+                    error_message: Some(msg),
+                }));
+            }
         }
 
         // Flag missing columns on short rows regardless of `is_nullable`.
-        for missing_cfg in file_config
-            .validation_configs
-            .iter()
-            .filter(|v| v.index >= 0 && (v.index as usize) >= fields.len())
-        {
-            let detail = format!(
-                "Column is missing - row has {} column(s) but the specification expects at least {}",
-                fields.len(),
-                missing_cfg.index + 1
-            );
-            let msg = RuleMessageFormatter::format_error_message(
-                missing_cfg.index,
-                &missing_cfg.name,
-                "",
-                &detail,
-                missing_cfg.error_message.as_deref(),
-            );
-            result.add_record_result(Some(RecordResult::field(
-                line_count,
-                missing_cfg.index,
-                missing_cfg.name.clone(),
-                "",
-                false,
-                Some(msg),
-            )));
+        if let Some(mapping) = column_mapping {
+            for (mapped_idx, maybe_cfg_idx) in mapping.by_file_index.iter().enumerate() {
+                if mapped_idx >= fields.len()
+                    && let Some(cfg_idx) = maybe_cfg_idx
+                {
+                    let missing_cfg = &file_config.validation_configs[*cfg_idx];
+                    let mapped_i32 = mapped_idx as i32;
+                    let detail = format!(
+                        "Column is missing - row has {} column(s) but the specification expects at least {}",
+                        fields.len(),
+                        mapped_idx + 1
+                    );
+                    let msg = RuleMessageFormatter::format_error_message(
+                        mapped_i32,
+                        &missing_cfg.name,
+                        "",
+                        &detail,
+                        missing_cfg.error_message.as_deref(),
+                    );
+                    result.add_record_result(Some(RecordResult::field(
+                        line_count,
+                        mapped_i32,
+                        missing_cfg.name.clone(),
+                        "",
+                        false,
+                        Some(msg),
+                    )));
+                }
+            }
+        } else {
+            for missing_cfg in file_config
+                .validation_configs
+                .iter()
+                .filter(|v| v.index >= 0 && (v.index as usize) >= fields.len())
+            {
+                let detail = format!(
+                    "Column is missing - row has {} column(s) but the specification expects at least {}",
+                    fields.len(),
+                    missing_cfg.index + 1
+                );
+                let msg = RuleMessageFormatter::format_error_message(
+                    missing_cfg.index,
+                    &missing_cfg.name,
+                    "",
+                    &detail,
+                    missing_cfg.error_message.as_deref(),
+                );
+                result.add_record_result(Some(RecordResult::field(
+                    line_count,
+                    missing_cfg.index,
+                    missing_cfg.name.clone(),
+                    "",
+                    false,
+                    Some(msg),
+                )));
+            }
+        }
+
+        if !extra_messages.is_empty() {
+            result.message = Some(extra_messages.join("; "));
         }
 
         // Passing record results (e.g. empty nullable fields) do not fail the line.
@@ -493,6 +597,30 @@ impl ValidatorService {
                 break;
             }
         }
+    }
+}
+
+struct ColumnMapping {
+    by_file_index: Vec<Option<usize>>,
+}
+
+impl ColumnMapping {
+    fn from_header_fields(fields: &[&str], file_config: &FileConfig) -> Self {
+        let mut seen = HashSet::new();
+        let mut by_file_index = Vec::with_capacity(fields.len());
+        for field in fields {
+            let norm = field.to_lowercase();
+            if !field.is_empty() && !seen.insert(norm) {
+                by_file_index.push(None);
+                continue;
+            }
+            let matched = file_config.validation_configs.iter().position(|cfg| {
+                cfg.name.eq_ignore_ascii_case(field)
+                    || cfg.name.to_lowercase() == field.to_lowercase()
+            });
+            by_file_index.push(matched);
+        }
+        Self { by_file_index }
     }
 }
 
@@ -1006,7 +1134,7 @@ second line\"
         // Stop after 2 errors while more rows remain -> truncated = true
         let opts = ValidationOptions {
             max_errors: Some(2),
-            quoting_override: None,
+            ..Default::default()
         };
         let rep = svc
             .validate_file_report_with_options(&path, &cfg, &opts, None, None)
@@ -1020,7 +1148,7 @@ second line\"
         let (_d_exact, exact_path) = write_temp_csv("Id\nbad1\n10\nbad2\nbad3\n\n");
         let opts_exact = ValidationOptions {
             max_errors: Some(3),
-            quoting_override: None,
+            ..Default::default()
         };
         let rep_exact = svc
             .validate_file_report_with_options(&exact_path, &cfg, &opts_exact, None, None)
@@ -1122,5 +1250,131 @@ second line\"
         assert_eq!(last_lines, 100_001);
         assert_eq!(last_bytes, rep.file_size_bytes);
         assert!(callbacks > 100_000);
+    }
+
+    #[test]
+    fn extra_columns_preserve_earlier_field_errors_and_report_all_extra_columns() {
+        let (_dir, path) = write_temp_csv("not_an_int,B,EXTRA1,EXTRA2\n");
+        let cfg = FileConfig::new(
+            "test",
+            ",",
+            false,
+            vec![
+                ValidationConfig::new("Col1", "int").with_index(0),
+                ValidationConfig::new("Col2", "string").with_index(1),
+            ],
+        );
+        let svc = ValidatorService::new();
+        let results = svc.process_file_with_config(&path, &cfg, None).unwrap();
+        assert!(!results[0].valid);
+
+        let line_msg = results[0].message.as_deref().unwrap();
+        assert!(line_msg.contains("Field index 2 not found in validation configs"));
+        assert!(line_msg.contains("Field index 3 not found in validation configs"));
+
+        let failing: Vec<_> = results[0].records().iter().filter(|r| !r.valid).collect();
+        assert_eq!(failing.len(), 3);
+        assert_eq!(failing[0].field_index, Some(0));
+        assert_eq!(failing[0].field_name.as_deref(), Some("Col1"));
+        assert_eq!(failing[1].field_index, Some(2));
+        assert_eq!(failing[1].key, "EXTRA1");
+        assert_eq!(failing[2].field_index, Some(3));
+        assert_eq!(failing[2].key, "EXTRA2");
+    }
+
+    #[test]
+    fn header_mapped_mode_validates_reordered_unquoted_and_quoted_csvs() {
+        let csv_data =
+            "Amount,Id,Note\n12.50,101,ok\nbad_dec,102,fine\n9.99,103\n1.00,104,ok,EXTRA\n";
+        let (_dir, path) = write_temp_csv(csv_data);
+
+        let mut cfg = FileConfig::new(
+            "test",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Note", "string")
+                    .with_index(1)
+                    .with_nullable(true),
+                ValidationConfig::new("Amount", "decimal").with_index(2),
+            ],
+        );
+        cfg.map_by_header = true;
+
+        let svc = ValidatorService::new();
+        let rep = svc.validate_file_report(&path, &cfg).unwrap();
+        let stats = rep.stats.as_ref().unwrap();
+        assert!(stats.header_valid);
+        assert_eq!(stats.data_lines, 4);
+        assert_eq!(stats.invalid_lines, 3);
+
+        // Row 1 (line 2): valid reordered row
+        assert!(rep.lines[1].valid);
+
+        // Row 2 (line 3): invalid decimal on Amount at file index 0
+        let bad_amount = rep.lines[2].records().iter().find(|r| !r.valid).unwrap();
+        assert_eq!(bad_amount.field_index, Some(0));
+        assert_eq!(bad_amount.field_name.as_deref(), Some("Amount"));
+        assert_eq!(bad_amount.key, "bad_dec");
+
+        // Row 3 (line 4): short row missing Note at mapped file index 2
+        let short_rec = rep.lines[3].records().iter().find(|r| !r.valid).unwrap();
+        assert_eq!(short_rec.field_index, Some(2));
+        assert_eq!(short_rec.field_name.as_deref(), Some("Note"));
+        assert!(
+            short_rec
+                .error_message
+                .as_deref()
+                .unwrap()
+                .to_lowercase()
+                .contains("missing")
+        );
+
+        // Row 4 (line 5): extra column at index 3
+        let extra_rec = rep.lines[4].records().iter().find(|r| !r.valid).unwrap();
+        assert_eq!(extra_rec.field_index, Some(3));
+        assert_eq!(extra_rec.key, "EXTRA");
+
+        // Also test via quoting + map_by_header_override
+        cfg.map_by_header = false;
+        let (_dir_q, quoted_path) = write_temp_csv(
+            "\"Amount\",\"Id\",\"Note\"\n12.50,101,\"hello, world\"\n\"bad\",102,\"ok\"\n",
+        );
+        let opts = ValidationOptions {
+            quoting_override: Some(true),
+            map_by_header_override: Some(true),
+            ..Default::default()
+        };
+        let rep_q = svc
+            .validate_file_report_with_options(&quoted_path, &cfg, &opts, None, None)
+            .unwrap();
+        let stats_q = rep_q.stats.unwrap();
+        assert!(stats_q.header_valid);
+        assert_eq!(stats_q.invalid_lines, 1);
+        let q_err = rep_q.lines[2].records().iter().find(|r| !r.valid).unwrap();
+        assert_eq!(q_err.field_index, Some(0));
+        assert_eq!(q_err.field_name.as_deref(), Some("Amount"));
+    }
+
+    #[test]
+    fn header_mapped_mode_rejects_headerless_spec() {
+        let (_dir, path) = write_temp_csv("1,abc\n");
+        let mut cfg = FileConfig::new(
+            "test",
+            ",",
+            false,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Name", "string").with_index(1),
+            ],
+        );
+        cfg.map_by_header = true;
+
+        let err = ValidatorService::new()
+            .validate_file_report(&path, &cfg)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("headerLine: true"));
     }
 }

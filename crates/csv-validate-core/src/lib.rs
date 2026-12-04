@@ -12,6 +12,7 @@ pub mod service;
 pub mod type_validator;
 pub mod writer;
 
+pub use date_format::is_valid_dotnet_format;
 pub use header_validator::{
     HeaderValidator, HeaderValidatorTrait, scan_for_null_or_extra_columns, split_fields,
 };
@@ -27,6 +28,7 @@ pub use rules::{
 pub use selector::{SPEC_DIR_ENV, SpecificationSelector, resolve_specifications_directory};
 pub use service::ValidatorService;
 pub use type_validator::{
-    DEFAULT_DATE_FORMATS, DEFAULT_DATETIME_FORMATS, TypeValidator, TypeValidatorTrait,
+    DEFAULT_DATE_FORMATS, DEFAULT_DATETIME_FORMATS, SUPPORTED_TYPES, TypeValidator,
+    TypeValidatorTrait, is_supported_type,
 };
 pub use writer::{FileWriter, WriterError};
