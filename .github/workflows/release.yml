@@ -1,0 +1,272 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Tag, Lint & Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract workspace version & verify tag
+        id: meta
+        run: |
+          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" == refs/tags/v* && "${{ github.ref_name }}" != "v$VERSION" ]]; then
+            echo "Tag '${{ github.ref_name }}' does not match Cargo.toml workspace version 'v$VERSION'." >&2
+            exit 1
+          fi
+
+      - name: Install Linux GUI system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev pkg-config
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-release-verify-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check formatting, Clippy & workspace tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  package-macos:
+    name: Package macOS Universal (.dmg & CLI)
+    needs: [verify]
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (arm64 & x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-release-macos-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Bundle universal macOS App & DMG
+        run: ./scripts/bundle-macos.sh --arch universal --dmg
+
+      - name: Package universal macOS CLI tarball
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          cargo build --release -p csv-validate-cli --target aarch64-apple-darwin
+          cargo build --release -p csv-validate-cli --target x86_64-apple-darwin
+
+          STAGE_NAME="csv-validate-${VERSION}-macos-universal-cli"
+          STAGE_DIR="dist/stage/$STAGE_NAME"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          lipo -create \
+            -output "$STAGE_DIR/csv-validate" \
+            "target/aarch64-apple-darwin/release/csv-validate" \
+            "target/x86_64-apple-darwin/release/csv-validate"
+          chmod +x "$STAGE_DIR/csv-validate"
+
+          cp -R specifications "$STAGE_DIR/specifications"
+          cp README.md "$STAGE_DIR/README.md"
+
+          "$STAGE_DIR/csv-validate" --version
+          "$STAGE_DIR/csv-validate" --list-specs --spec-dir "$STAGE_DIR/specifications" | grep -q '"fileType"'
+
+          tar -C dist/stage -czf "dist/${STAGE_NAME}.tar.gz" "$STAGE_NAME"
+          test -s "dist/${STAGE_NAME}.tar.gz"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/csv-validate-*-macos-universal.dmg
+            dist/csv-validate-*-macos-universal-cli.tar.gz
+
+  package-linux:
+    name: Package Linux x86_64 (.tar.gz)
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev pkg-config
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-release-linux-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build & package Linux release archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          cargo build --workspace --release
+
+          target/release/csv-validate --version
+          target/release/csv-validate --list-specs --spec-dir specifications | grep -q '"fileType"'
+
+          STAGE_NAME="csv-validate-${VERSION}-linux-x86_64"
+          STAGE_DIR="dist/stage/$STAGE_NAME"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          cp target/release/csv-validate "$STAGE_DIR/csv-validate"
+          cp target/release/csv-validate-gui "$STAGE_DIR/csv-validate-gui"
+          cp -R specifications "$STAGE_DIR/specifications"
+          cp README.md "$STAGE_DIR/README.md"
+
+          tar -C dist/stage -czf "dist/${STAGE_NAME}.tar.gz" "$STAGE_NAME"
+          test -s "dist/${STAGE_NAME}.tar.gz"
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/csv-validate-*-linux-x86_64.tar.gz
+
+  package-windows:
+    name: Package Windows x86_64 (.zip)
+    needs: [verify]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-release-windows-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build & package Windows release archive
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          cargo build --workspace --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          .\target\release\csv-validate.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $specsJson = .\target\release\csv-validate.exe --list-specs --spec-dir specifications
+          if ($LASTEXITCODE -ne 0 -or ($specsJson -notmatch '"fileType"')) {
+            throw "Windows CLI --list-specs smoke test failed"
+          }
+
+          $stageName = "csv-validate-$env:VERSION-windows-x86_64"
+          $stageDir = "dist\stage\$stageName"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          Copy-Item "target\release\csv-validate.exe" "$stageDir\csv-validate.exe"
+          Copy-Item "target\release\csv-validate-gui.exe" "$stageDir\csv-validate-gui.exe"
+          Copy-Item -Recurse "specifications" "$stageDir\specifications"
+          Copy-Item "README.md" "$stageDir\README.md"
+
+          $zipPath = "dist\$stageName.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath
+          if (-not (Test-Path $zipPath)) { throw "Failed to create $zipPath" }
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/csv-validate-*-windows-x86_64.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: [package-macos, package-linux, package-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

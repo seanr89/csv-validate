@@ -587,4 +587,189 @@ mod tests {
         assert_eq!(map_only.command, HeadlessCommand::Help);
         assert!(map_only.error.is_some());
     }
+
+    #[test]
+    fn runner_reports_unreadable_file_io_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let spec_dir = temp.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(
+            spec_dir.join("Item_Spec.json"),
+            r#"{"fileType":"item","delimiter":",","headerLine":false,"validationConfigs":[{"name":"Id","type":"int","index":0}]}"#,
+        )
+        .unwrap();
+
+        // Passing a directory as --file satisfies .exists() but fails reading.
+        let opts = HeadlessOptions::parse([
+            "--spec",
+            "item",
+            "--file",
+            &temp.path().display().to_string(),
+        ]);
+        let mut out = Vec::new();
+        let mut diag = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            SpecificationSelector::from_directory(&spec_dir),
+            &mut out,
+            &mut diag,
+            None,
+        );
+
+        let code = runner.run(&opts);
+        assert_eq!(code, EXIT_ERROR);
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["success"], false);
+        assert!(
+            json["error"]
+                .as_str()
+                .unwrap()
+                .contains("Unable to read file")
+        );
+        assert!(
+            String::from_utf8(diag)
+                .unwrap()
+                .contains("Unable to read file")
+        );
+    }
+
+    #[test]
+    fn runner_reports_output_write_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let spec_dir = temp.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        let blocker_file = temp.path().join("blocker");
+        fs::write(&blocker_file, "file").unwrap();
+
+        // Case A: --output under a regular file -> Error creating output directory
+        let bad_parent = blocker_file.join("report.json");
+        let opts_parent = HeadlessOptions::parse([
+            "--list-specs",
+            "--output",
+            &bad_parent.display().to_string(),
+        ]);
+        let mut out_a = Vec::new();
+        let mut diag_a = Vec::new();
+        let mut runner_a = HeadlessRunner::new(
+            ValidatorService::new(),
+            SpecificationSelector::from_directory(&spec_dir),
+            &mut out_a,
+            &mut diag_a,
+            None,
+        );
+        assert_eq!(runner_a.run(&opts_parent), EXIT_ERROR);
+        assert!(
+            String::from_utf8(diag_a)
+                .unwrap()
+                .contains("Error creating output directory")
+        );
+
+        // Case B: --output pointing at an existing directory -> Error writing output file
+        let opts_dir = HeadlessOptions::parse([
+            "--list-specs",
+            "--output",
+            &temp.path().display().to_string(),
+        ]);
+        let mut out_b = Vec::new();
+        let mut diag_b = Vec::new();
+        let mut runner_b = HeadlessRunner::new(
+            ValidatorService::new(),
+            SpecificationSelector::from_directory(&spec_dir),
+            &mut out_b,
+            &mut diag_b,
+            None,
+        );
+        assert_eq!(runner_b.run(&opts_dir), EXIT_ERROR);
+        assert!(
+            String::from_utf8(diag_b)
+                .unwrap()
+                .contains("Error writing output file")
+        );
+    }
+
+    #[test]
+    fn runner_rejects_zero_column_spec() {
+        let temp = tempfile::tempdir().unwrap();
+        let spec_dir = temp.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(
+            spec_dir.join("Empty_Spec.json"),
+            r#"{"fileType":"empty","delimiter":",","headerLine":true,"validationConfigs":[]}"#,
+        )
+        .unwrap();
+        let csv_file = temp.path().join("data.csv");
+        fs::write(&csv_file, "a\n").unwrap();
+
+        let opts =
+            HeadlessOptions::parse(["--spec", "empty", "--file", &csv_file.display().to_string()]);
+        let mut out = Vec::new();
+        let mut diag = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            SpecificationSelector::from_directory(&spec_dir),
+            &mut out,
+            &mut diag,
+            None,
+        );
+
+        let code = runner.run(&opts);
+        assert_eq!(code, EXIT_ERROR);
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["success"], false);
+        assert!(
+            json["error"]
+                .as_str()
+                .unwrap()
+                .contains("has no column definitions")
+        );
+        assert!(
+            String::from_utf8(diag)
+                .unwrap()
+                .contains("has no column definitions")
+        );
+    }
+
+    #[test]
+    fn runner_handles_help_and_usage_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let selector = SpecificationSelector::from_directory(temp.path());
+
+        let mut out_help = Vec::new();
+        let mut diag_help = Vec::new();
+        let mut runner_help = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector.clone(),
+            &mut out_help,
+            &mut diag_help,
+            None,
+        );
+        assert_eq!(
+            runner_help.run(&HeadlessOptions::parse(["--help-headless"])),
+            EXIT_VALID
+        );
+        assert!(out_help.is_empty());
+        assert!(
+            String::from_utf8(diag_help)
+                .unwrap()
+                .contains("Headless usage:")
+        );
+
+        let mut out_err = Vec::new();
+        let mut diag_err = Vec::new();
+        let mut runner_err = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector,
+            &mut out_err,
+            &mut diag_err,
+            None,
+        );
+        assert_eq!(
+            runner_err.run(&HeadlessOptions::parse(["--output", "x.json"])),
+            EXIT_ERROR
+        );
+        assert!(out_err.is_empty());
+        let diag_text = String::from_utf8(diag_err).unwrap();
+        assert!(diag_text.contains("Error:"));
+        assert!(diag_text.contains("Headless usage:"));
+    }
 }
