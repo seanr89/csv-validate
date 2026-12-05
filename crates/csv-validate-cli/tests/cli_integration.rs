@@ -481,3 +481,102 @@ fn map_by_header_on_headerless_spec_returns_exit_two_and_list_specs_includes_fie
             .contains("headerLine: true")
     );
 }
+
+#[test]
+fn init_spec_infers_valid_spec_to_stdout_and_validates_source_file() {
+    let root = find_repo_root();
+    let card_csv = root.join("files/card.csv");
+
+    let init_out = Command::new(bin())
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&card_csv)
+        .output()
+        .unwrap();
+    assert_eq!(init_out.status.code(), Some(0));
+    assert!(init_out.stderr.is_empty());
+
+    let spec_json: Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(spec_json["$schema"], "./spec.schema.json");
+    assert_eq!(spec_json["fileType"], "card");
+    assert_eq!(spec_json["delimiter"], "|");
+    assert_eq!(spec_json["headerLine"], true);
+    assert_eq!(spec_json["validationConfigs"].as_array().unwrap().len(), 8);
+
+    let temp = tempfile::tempdir().unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(spec_dir.join("Card_Spec.json"), &init_out.stdout).unwrap();
+
+    let val_out = Command::new(bin())
+        .arg("--spec")
+        .arg("card")
+        .arg("--file")
+        .arg(&card_csv)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(val_out.status.code(), Some(0));
+    let val_json: Value = serde_json::from_slice(&val_out.stdout).unwrap();
+    assert_eq!(val_json["stats"]["invalidLines"], 0);
+}
+
+#[test]
+fn init_spec_writes_output_file_and_supports_headerless_tsv() {
+    let temp = tempfile::tempdir().unwrap();
+    let tsv = temp.path().join("items.tsv");
+    fs::write(&tsv, "1\t12.50\ttrue\n2\t99.00\tfalse\n").unwrap();
+    let out_spec = temp.path().join("specs/Custom_Spec.json");
+
+    let out = Command::new(bin())
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&tsv)
+        .arg("--file-type")
+        .arg("custom_tsv")
+        .arg("--delimiter")
+        .arg(r"\t")
+        .arg("--no-header")
+        .arg("--output")
+        .arg(&out_spec)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(out_spec.is_file());
+
+    let spec: Value = serde_json::from_str(&fs::read_to_string(&out_spec).unwrap()).unwrap();
+    assert_eq!(spec["fileType"], "custom_tsv");
+    assert_eq!(spec["delimiter"], "\t");
+    assert_eq!(spec["headerLine"], false);
+    assert_eq!(spec["validationConfigs"][0]["name"], "Column0");
+    assert_eq!(spec["validationConfigs"][0]["type"], "int");
+    assert_eq!(spec["validationConfigs"][1]["type"], "decimal");
+    assert_eq!(spec["validationConfigs"][2]["type"], "bool");
+}
+
+#[test]
+fn init_spec_missing_file_returns_exit_two_and_help_exits_zero() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("nope.csv");
+
+    let out_missing = Command::new(bin())
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert_eq!(out_missing.status.code(), Some(2));
+    assert!(out_missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out_missing.stderr).contains("File not found"));
+
+    let out_help = Command::new(bin())
+        .arg("init-spec")
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert_eq!(out_help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out_help.stdout).contains("init-spec"));
+}

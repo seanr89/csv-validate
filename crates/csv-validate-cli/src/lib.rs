@@ -2,5 +2,6 @@
 //! an interactive terminal workflow.
 
 pub mod headless;
+pub mod init_spec;
 pub mod interactive;
 pub mod settings;
