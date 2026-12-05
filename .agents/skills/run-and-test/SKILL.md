@@ -1,7 +1,7 @@
 ---
 name: run-and-test
 description: >-
-  Procedures for compiling the Rust workspace, running unit and integration tests, running Clippy and rustfmt checks, generating code coverage reports via cargo-llvm-cov, and packaging the macOS app bundle in csv-validate. Use this skill whenever building code, running tests, checking code coverage, or investigating test failures.
+  Procedures for compiling the Rust workspace, running unit and integration tests, running Clippy and rustfmt checks, generating code coverage reports via cargo-llvm-cov, and packaging, installing, updating, or uninstalling the macOS app bundle in csv-validate. Use this skill whenever building code, running tests, checking code coverage, investigating test failures, or managing the macOS .app bundle.
 ---
 
 # Run and Test Skill
@@ -79,10 +79,26 @@ cargo install cargo-llvm-cov
 
 ---
 
-## 5. Packaging macOS Bundle
+## 5. Packaging & Installing the macOS Bundle
 
 ```bash
+# Build dist/CSV Validate.app (and optional .dmg installer)
 make bundle-macos
-# Or build universal .app + .dmg:
+make bundle-macos-dmg
 ./scripts/bundle-macos.sh --arch universal --dmg
+
+# Install, atomically update, or uninstall directly in $(INSTALL_DIR) (default: /Applications)
+make install-macos
+make update-macos
+make uninstall-macos
+
+# Optional overrides (no sudo needed with ~/Applications):
+make install-macos INSTALL_DIR="$HOME/Applications" MACOS_ARCH=universal LAUNCH=1
+
+# Isolated lifecycle verification without modifying /Applications:
+TMP_APPS="$(mktemp -d)"
+./scripts/install-macos.sh install --no-build --install-dir "$TMP_APPS"
+./scripts/install-macos.sh update --no-build --install-dir "$TMP_APPS"
+./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
+rm -rf "$TMP_APPS"
 ```

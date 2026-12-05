@@ -64,6 +64,22 @@ make bundle-macos-dmg
 # Generated at dist/CSV Validate.app (and dist/csv-validate-<version>-macos-<arch>.dmg)
 ```
 
+Or install, atomically update, and uninstall `/Applications/CSV Validate.app` directly from the terminal (no DMG mounting or Finder drag-and-drop required):
+```bash
+# Build and install directly into /Applications (or pass INSTALL_DIR="$HOME/Applications" without sudo)
+make install-macos
+
+# Quit any running instance, rebuild, and atomically replace the installed app
+make update-macos
+
+# Install a universal build and launch immediately
+make install-macos MACOS_ARCH=universal LAUNCH=1
+
+# Remove the installed app
+make uninstall-macos
+```
+`scripts/install-macos.sh` checks write permissions upfront (guiding toward `sudo` or `INSTALL_DIR="$HOME/Applications"`), gracefully quits any running instance of the target bundle, performs an atomic `ditto` swap with automatic rollback on failure, clears quarantine attributes, verifies the ad-hoc code signature and `--smoke-test`, and refreshes LaunchServices so Spotlight and the Dock pick up updated metadata and icons.
+
 ---
 
 ## Testing, Linting & Coverage

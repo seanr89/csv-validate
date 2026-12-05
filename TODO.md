@@ -13,6 +13,7 @@ Project backlog and completed milestones for `csv-validate`.
 - [x] Enforce positional header validation, duplicate header detection, load-time spec validation, and variable column order (`mapByHeader` / `--map-by-header`) (#12)
 - [x] CI `cargo-llvm-cov` line-coverage gate, tag-triggered cross-platform GitHub Release workflow, unit test edge-case coverage, and retirement of legacy `feature.html` (#16)
 - [x] Expanded `Card_Spec.json` & `Customer_Spec.json` with matching sample fixtures (`files/card.csv`, `files/customer.csv`) and `csv-validate init-spec` starter spec generator (#14)
+- [x] Automated macOS direct install, atomic in-place update, and uninstall Makefile targets (`make install-macos`, `make update-macos`, `make uninstall-macos`) (#22)
 
 ## Features & Enhancements
 - [ ] Add support for custom field validation rules (e.g., regex, numeric range bounds)

@@ -1,6 +1,10 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help build release run run-gui test run-tests all-tests lint coverage bundle-macos bundle-macos-dmg clean
+INSTALL_DIR ?= /Applications
+MACOS_ARCH ?=
+LAUNCH ?=
+
+.PHONY: help build release run run-gui test run-tests all-tests lint coverage bundle-macos bundle-macos-dmg install-macos update-macos uninstall-macos clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-24s\033[0m %s\n", $$1, $$2}'
@@ -36,6 +40,15 @@ bundle-macos: ## Create a standalone macOS .app bundle
 
 bundle-macos-dmg: ## Create a standalone macOS .app bundle and .dmg installer
 	@./scripts/bundle-macos.sh --dmg
+
+install-macos: ## Build and install CSV Validate.app into $(INSTALL_DIR)
+	@./scripts/install-macos.sh install --install-dir "$(INSTALL_DIR)" $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(if $(LAUNCH),--launch)
+
+update-macos: ## Quit running app, rebuild, and atomically update CSV Validate.app in $(INSTALL_DIR)
+	@./scripts/install-macos.sh update --install-dir "$(INSTALL_DIR)" $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(if $(LAUNCH),--launch)
+
+uninstall-macos: ## Quit running app and remove CSV Validate.app from $(INSTALL_DIR)
+	@./scripts/install-macos.sh uninstall --install-dir "$(INSTALL_DIR)"
 
 clean: ## Clean Cargo and bundle build artifacts
 	@cargo clean

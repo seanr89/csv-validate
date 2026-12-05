@@ -13,6 +13,10 @@ Prefer the `makefile` targets (pure-Rust Cargo workspace, Edition 2024):
 - `make run` — launch the interactive terminal CLI (`cargo run -p csv-validate-cli`)
 - `make run-gui` — launch the desktop `egui` GUI (`cargo run -p csv-validate-gui`)
 - `make bundle-macos` — build and smoke-test `dist/CSV Validate.app` via `./scripts/bundle-macos.sh`
+- `make bundle-macos-dmg` — build `dist/CSV Validate.app` and `.dmg` installer via `./scripts/bundle-macos.sh --dmg`
+- `make install-macos` — build and install `CSV Validate.app` directly into `$(INSTALL_DIR)` (default `/Applications`; override with `INSTALL_DIR="$HOME/Applications"`, `MACOS_ARCH=universal`, `LAUNCH=1`) via `./scripts/install-macos.sh`
+- `make update-macos` — gracefully quit any running instance, rebuild, atomically swap `CSV Validate.app`, refresh LaunchServices, and verify via `--smoke-test`
+- `make uninstall-macos` — quit any running instance and remove `CSV Validate.app` from `$(INSTALL_DIR)`
 
 Targeted test execution:
 
@@ -31,7 +35,7 @@ cargo run -p csv-validate-cli -- --spec account --file files/account.csv
 
 Coverage: `scripts/test-and-report.sh` runs `cargo llvm-cov --workspace --html --output-dir target/llvm-cov` (requires `cargo-llvm-cov` + `llvm-tools-preview`). `scripts/openreport.sh` opens the generated HTML report.
 
-CI (`.github/workflows/build.yml`) runs `cargo fmt`/`clippy`, cross-platform `cargo test --workspace` + release builds (`ubuntu-latest`, `macos-latest`, `windows-latest`), and `./scripts/bundle-macos.sh` on pushes and PRs to `main`/`master`.
+CI (`.github/workflows/build.yml`) runs `cargo fmt`/`clippy`, cross-platform `cargo test --workspace` + release builds (`ubuntu-latest`, `macos-latest`, `windows-latest` on pushes; `macos-latest` on PRs), `coverage` (`cargo-llvm-cov`), and `./scripts/bundle-macos.sh --dmg` plus isolated `./scripts/install-macos.sh` install/update/uninstall verification on pushes and PRs to `main`/`master`.
 
 ## Architecture
 
