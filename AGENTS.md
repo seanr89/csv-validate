@@ -41,7 +41,7 @@ csv-validate/
 ├── files/                                 # Sample input CSV datasets
 │   ├── account.csv
 │   └── transactions.csv
-├── scripts/                               # Developer scripts (`bundle-macos.sh`, `test-and-report.sh`, `openreport.sh`)
+├── scripts/                               # Developer scripts (`bundle-macos.sh`, `generate-icons.sh`, `install-macos.sh`, `test-and-report.sh`, `openreport.sh`)
 ├── specifications/                        # JSON file validation schemas
 │   ├── Account_Spec.json
 │   ├── Card_Spec.json
@@ -54,7 +54,7 @@ csv-validate/
 ├── GEMINI.md                              # Antigravity system rules & commands
 ├── README.md                              # Project documentation
 ├── TODO.md                                # Development backlog
-└── makefile                               # Build, lint, test & bundle task runner
+└── makefile                               # Build, lint, test, macOS bundle & install/update task runner
 ```
 
 ---

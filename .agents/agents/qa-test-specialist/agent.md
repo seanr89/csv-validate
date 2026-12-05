@@ -77,4 +77,11 @@ cargo test --workspace validate_decimal
 # Generate HTML coverage report via cargo-llvm-cov
 make coverage
 ./scripts/openreport.sh
+
+# Smoke-test macOS install/update/uninstall in an isolated directory (macOS only)
+TMP_APPS="$(mktemp -d)"
+./scripts/install-macos.sh install --install-dir "$TMP_APPS"
+./scripts/install-macos.sh update --no-build --install-dir "$TMP_APPS"
+./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
+rm -rf "$TMP_APPS"
 ```

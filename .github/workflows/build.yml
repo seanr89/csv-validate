@@ -123,6 +123,19 @@ jobs:
           test -s "$DMG_PATH"
           hdiutil verify "$DMG_PATH"
 
+      - name: Verify macOS Install, Update & Uninstall
+        run: |
+          TMP_APPS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_APPS"' EXIT
+          ./scripts/install-macos.sh install --no-build --install-dir "$TMP_APPS"
+          ./scripts/install-macos.sh update --no-build --install-dir "$TMP_APPS"
+          test -d "$TMP_APPS/CSV Validate.app"
+          codesign --verify --deep --strict "$TMP_APPS/CSV Validate.app"
+          "$TMP_APPS/CSV Validate.app/Contents/MacOS/csv-validate-gui" --smoke-test | grep -q '"fileType"'
+          ./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
+          test ! -e "$TMP_APPS/CSV Validate.app"
+          ./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
+
   coverage:
     name: Code Coverage (llvm-cov)
     runs-on: ubuntu-latest
