@@ -9,6 +9,7 @@ pub mod models;
 pub mod rules;
 pub mod selector;
 pub mod service;
+pub mod spec_inferrer;
 pub mod type_validator;
 pub mod writer;
 
@@ -27,6 +28,7 @@ pub use rules::{
 };
 pub use selector::{SPEC_DIR_ENV, SpecificationSelector, resolve_specifications_directory};
 pub use service::ValidatorService;
+pub use spec_inferrer::{SpecInferOptions, format_inferred_spec_json, infer_spec_from_file};
 pub use type_validator::{
     DEFAULT_DATE_FORMATS, DEFAULT_DATETIME_FORMATS, SUPPORTED_TYPES, TypeValidator,
     TypeValidatorTrait, is_supported_type,

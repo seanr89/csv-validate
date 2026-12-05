@@ -1,9 +1,9 @@
 {
     "$schema": "./spec.schema.json",
-    "fileType" : "customer",
-    "delimiter" : "|",
-    "headerLine" : true,
-    "validationConfigs" : [
+    "fileType": "customer",
+    "delimiter": "|",
+    "headerLine": true,
+    "validationConfigs": [
         {
             "name": "CustomerId",
             "type": "string",
@@ -12,6 +12,68 @@
             "minLength": 1,
             "maxLength": 36,
             "errorMessage": "Customer ID must be a non-empty string with a maximum length of 36 characters."
+        },
+        {
+            "name": "FirstName",
+            "type": "string",
+            "index": 1,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 100,
+            "errorMessage": "First name must be a non-empty string with a maximum length of 100 characters."
+        },
+        {
+            "name": "LastName",
+            "type": "string",
+            "index": 2,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 100,
+            "errorMessage": "Last name must be a non-empty string with a maximum length of 100 characters."
+        },
+        {
+            "name": "Email",
+            "type": "string",
+            "index": 3,
+            "isNullable": false,
+            "minLength": 3,
+            "maxLength": 254,
+            "errorMessage": "Email must be between 3 and 254 characters."
+        },
+        {
+            "name": "DateOfBirth",
+            "type": "date",
+            "index": 4,
+            "isNullable": false,
+            "formats": ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy"],
+            "errorMessage": "Date of birth must be a valid date format (yyyy-MM-dd, MM/dd/yyyy, or dd/MM/yyyy)."
+        },
+        {
+            "name": "CountryCode",
+            "type": "string",
+            "index": 5,
+            "isNullable": false,
+            "minLength": 2,
+            "maxLength": 2,
+            "errorMessage": "Country code must be a 2-character ISO country code."
+        },
+        {
+            "name": "CustomerStatus",
+            "type": "string",
+            "index": 6,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 12,
+            "allowedValues": ["Active", "Inactive", "Suspended"],
+            "errorMessage": "Customer status must be one of: Active, Inactive, Suspended."
+        },
+        {
+            "name": "CreatedDate",
+            "type": "date",
+            "index": 7,
+            "isNullable": false,
+            "formats": ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy"],
+            "errorMessage": "Created date must be a valid date format (yyyy-MM-dd, MM/dd/yyyy, or dd/MM/yyyy)."
         }
     ]
 }

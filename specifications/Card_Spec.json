@@ -1,9 +1,9 @@
 {
     "$schema": "./spec.schema.json",
-    "fileType" : "card",
-    "delimiter" : "|",
-    "headerLine" : true,
-    "validationConfigs" : [
+    "fileType": "card",
+    "delimiter": "|",
+    "headerLine": true,
+    "validationConfigs": [
         {
             "name": "CardId",
             "type": "string",
@@ -12,6 +12,69 @@
             "minLength": 1,
             "maxLength": 36,
             "errorMessage": "Card ID must be a non-empty string with a maximum length of 36 characters."
+        },
+        {
+            "name": "AccountId",
+            "type": "string",
+            "index": 1,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 36,
+            "errorMessage": "Account ID must be a non-empty string with a maximum length of 36 characters."
+        },
+        {
+            "name": "CustomerId",
+            "type": "string",
+            "index": 2,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 36,
+            "errorMessage": "Customer ID must be a non-empty string with a maximum length of 36 characters."
+        },
+        {
+            "name": "CardType",
+            "type": "string",
+            "index": 3,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 10,
+            "allowedValues": ["Visa", "Mastercard", "Amex", "Discover", "DinersClub", "JCB"],
+            "errorMessage": "Card type must be one of: Visa, Mastercard, Amex, Discover, DinersClub, JCB."
+        },
+        {
+            "name": "CardStatus",
+            "type": "string",
+            "index": 4,
+            "isNullable": false,
+            "minLength": 1,
+            "maxLength": 10,
+            "allowedValues": ["Active", "Blocked", "Expired", "Cancelled"],
+            "errorMessage": "Card status must be one of: Active, Blocked, Expired, Cancelled."
+        },
+        {
+            "name": "ExpiryDate",
+            "type": "date",
+            "index": 5,
+            "isNullable": false,
+            "formats": ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy"],
+            "errorMessage": "Expiry date must be a valid date format (yyyy-MM-dd, MM/dd/yyyy, or dd/MM/yyyy)."
+        },
+        {
+            "name": "IssuedDate",
+            "type": "date",
+            "index": 6,
+            "isNullable": false,
+            "formats": ["yyyy-MM-dd", "MM/dd/yyyy", "dd/MM/yyyy"],
+            "errorMessage": "Issued date must be a valid date format (yyyy-MM-dd, MM/dd/yyyy, or dd/MM/yyyy)."
+        },
+        {
+            "name": "Currency",
+            "type": "string",
+            "index": 7,
+            "isNullable": false,
+            "minLength": 3,
+            "maxLength": 3,
+            "errorMessage": "Currency must be a 3-character ISO currency code."
         }
     ]
 }

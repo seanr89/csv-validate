@@ -1,8 +1,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::CommandFactory;
-use csv_validate_cli::headless::{CliArgs, HeadlessOptions, HeadlessRunner};
+use clap::{CommandFactory, Parser};
+use csv_validate_cli::headless::{CliArgs, CliSubcommand, HeadlessOptions, HeadlessRunner};
+use csv_validate_cli::init_spec::run_init_spec;
 use csv_validate_cli::interactive::{InteractiveApp, TerminalPrompter};
 use csv_validate_cli::settings::load_run_settings;
 use csv_validate_core::{
@@ -11,6 +12,30 @@ use csv_validate_core::{
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.first().map(String::as_str) == Some("init-spec") {
+        match CliArgs::try_parse() {
+            Ok(CliArgs {
+                command: Some(CliSubcommand::InitSpec(init_args)),
+                ..
+            }) => {
+                let stdout = io::stdout();
+                let stderr = io::stderr();
+                let mut out_lock = stdout.lock();
+                let mut err_lock = stderr.lock();
+                let exit_code = run_init_spec(&init_args, &mut out_lock, &mut err_lock);
+                std::process::exit(exit_code);
+            }
+            Ok(_) => {
+                std::process::exit(2);
+            }
+            Err(err) => {
+                let code = err.exit_code();
+                let _ = err.print();
+                std::process::exit(code);
+            }
+        }
+    }
 
     // Let clap handle standard --help / -h / --version / -V flags cleanly.
     if args

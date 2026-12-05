@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use csv_validate_core::{
     CURRENT_SCHEMA_VERSION, SpecDescriptor, SpecListReport, SpecificationSelector,
     ValidationOptions, ValidationReport, ValidatorService,
@@ -21,8 +21,16 @@ pub const USAGE: &str = "\
 Headless usage:
   csv-validate --list-specs [--spec-dir <dir>] [--output <path>]
   csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
+  csv-validate init-spec --file <sample.csv> [--file-type <name>] [--delimiter <str>] [--no-header] [--quoting] [--max-rows <N>] [--output <path>]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
+
+/// Supported CLI subcommands.
+#[derive(Debug, Subcommand)]
+pub enum CliSubcommand {
+    /// Infer a starter *_Spec.json file from a sample CSV/delimited file.
+    InitSpec(crate::init_spec::InitSpecArgs),
+}
 
 /// Declarative CLI metadata used for `--help` and `--version` output.
 #[derive(Debug, Parser)]
@@ -71,6 +79,9 @@ pub struct CliArgs {
     /// Optional path to appsettings.json configuration for interactive mode.
     #[arg(long, value_name = "path")]
     pub config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Option<CliSubcommand>,
 }
 
 /// The command requested by a non-interactive (headless) invocation.

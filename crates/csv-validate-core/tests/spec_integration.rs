@@ -5,8 +5,9 @@ use std::sync::Arc;
 use csv_validate_core::{
     AllowedValuesFieldRule, CURRENT_SCHEMA_VERSION, FieldRule, FieldRuleResult, FileConfig,
     FileWriter, HeaderValidator, LengthFieldRule, LineResult, RecordResult, ReportStats,
-    RequiredFieldRule, RuleMessageFormatter, SpecificationSelector, Summary, TypeFieldRule,
-    TypeValidator, TypeValidatorTrait, ValidationConfig, ValidationReport, ValidatorService,
+    RequiredFieldRule, RuleMessageFormatter, SpecInferOptions, SpecificationSelector, Summary,
+    TypeFieldRule, TypeValidator, TypeValidatorTrait, ValidationConfig, ValidationReport,
+    ValidatorService, format_inferred_spec_json, infer_spec_from_file,
     resolve_specifications_directory, scan_for_null_or_extra_columns,
 };
 
@@ -706,4 +707,147 @@ fn account_reordered_headers_fail_positional_and_pass_mapped_and_reject_duplicat
     spec.map_by_header = false;
     let rep_dup = svc.validate_file_report(&duplicate, &spec).unwrap();
     assert!(!rep_dup.stats.unwrap().header_valid);
+}
+
+#[test]
+fn card_spec_has_expected_column_definitions_and_validates_card_csv() {
+    let spec = load_repo_spec("Card_Spec.json");
+    assert_eq!(spec.file_type, "card");
+    assert_eq!(spec.delimiter, "|");
+    assert!(spec.header_line);
+    assert_eq!(spec.validation_configs.len(), 8);
+
+    let names: Vec<&str> = spec
+        .validation_configs
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "CardId",
+            "AccountId",
+            "CustomerId",
+            "CardType",
+            "CardStatus",
+            "ExpiryDate",
+            "IssuedDate",
+            "Currency"
+        ]
+    );
+
+    let root = find_repo_root();
+    let card_csv = root.join("files/card.csv");
+    assert!(card_csv.is_file());
+
+    let report = ValidatorService::new()
+        .validate_file_report(&card_csv, &spec)
+        .unwrap();
+    let stats = report.stats.unwrap();
+    assert!(stats.header_valid);
+    assert_eq!(stats.data_lines, 5);
+    assert_eq!(stats.invalid_lines, 0);
+
+    // Negative check for invalid CardType and CardStatus
+    let dir = tempfile::tempdir().unwrap();
+    let bad = write_temp_file(
+        &dir,
+        "bad_card.csv",
+        "CardId|AccountId|CustomerId|CardType|CardStatus|ExpiryDate|IssuedDate|Currency\n\
+         card-1|acc-1|cust-1|UnknownCard|Lost|2027-01-31|2024-01-15|GBP\n",
+    );
+    let bad_rep = ValidatorService::new()
+        .validate_file_report(&bad, &spec)
+        .unwrap();
+    let bad_stats = bad_rep.stats.unwrap();
+    assert_eq!(bad_stats.invalid_lines, 1);
+    assert_eq!(bad_stats.errors_by_field.get("CardType"), Some(&1));
+    assert_eq!(bad_stats.errors_by_field.get("CardStatus"), Some(&1));
+}
+
+#[test]
+fn customer_spec_has_expected_column_definitions_and_validates_customer_csv() {
+    let spec = load_repo_spec("Customer_Spec.json");
+    assert_eq!(spec.file_type, "customer");
+    assert_eq!(spec.delimiter, "|");
+    assert!(spec.header_line);
+    assert_eq!(spec.validation_configs.len(), 8);
+
+    let names: Vec<&str> = spec
+        .validation_configs
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "CustomerId",
+            "FirstName",
+            "LastName",
+            "Email",
+            "DateOfBirth",
+            "CountryCode",
+            "CustomerStatus",
+            "CreatedDate"
+        ]
+    );
+
+    let root = find_repo_root();
+    let customer_csv = root.join("files/customer.csv");
+    assert!(customer_csv.is_file());
+
+    let report = ValidatorService::new()
+        .validate_file_report(&customer_csv, &spec)
+        .unwrap();
+    let stats = report.stats.unwrap();
+    assert!(stats.header_valid);
+    assert_eq!(stats.data_lines, 5);
+    assert_eq!(stats.invalid_lines, 0);
+
+    // Negative check for invalid CountryCode and CustomerStatus
+    let dir = tempfile::tempdir().unwrap();
+    let bad = write_temp_file(
+        &dir,
+        "bad_customer.csv",
+        "CustomerId|FirstName|LastName|Email|DateOfBirth|CountryCode|CustomerStatus|CreatedDate\n\
+         cust-1|Jane|Doe|jane@example.com|1990-01-01|GBR|Deleted|2024-01-15\n",
+    );
+    let bad_rep = ValidatorService::new()
+        .validate_file_report(&bad, &spec)
+        .unwrap();
+    let bad_stats = bad_rep.stats.unwrap();
+    assert_eq!(bad_stats.invalid_lines, 1);
+    assert_eq!(bad_stats.errors_by_field.get("CountryCode"), Some(&1));
+    assert_eq!(bad_stats.errors_by_field.get("CustomerStatus"), Some(&1));
+}
+
+#[test]
+fn infer_spec_round_trips_shipped_fixtures_and_passes_selector_and_validator() {
+    let root = find_repo_root();
+    let spec_dir = tempfile::tempdir().unwrap();
+
+    for name in ["account", "card", "customer"] {
+        let csv_path = root.join(format!("files/{name}.csv"));
+        let inferred = infer_spec_from_file(&csv_path, &SpecInferOptions::default()).unwrap();
+        let json = format_inferred_spec_json(&inferred, Some("./spec.schema.json")).unwrap();
+        fs::write(spec_dir.path().join(format!("{name}_Spec.json")), json).unwrap();
+    }
+
+    let selector = SpecificationSelector::from_directory(spec_dir.path());
+    assert!(
+        selector.load_errors().is_empty(),
+        "unexpected load errors: {:?}",
+        selector.load_errors()
+    );
+
+    for name in ["account", "card", "customer"] {
+        let csv_path = root.join(format!("files/{name}.csv"));
+        let cfg = selector.get_file_config(name).unwrap();
+        let rep = ValidatorService::new()
+            .validate_file_report(&csv_path, cfg)
+            .unwrap();
+        let stats = rep.stats.unwrap();
+        assert!(stats.header_valid, "{name} header should be valid");
+        assert_eq!(stats.invalid_lines, 0, "{name} should have 0 invalid lines");
+    }
 }

@@ -80,3 +80,27 @@ AccountId|CustomerId|AccountType|AccountStatus|OpenDate|Currency|Balance\n\
     assert!(stats.errors_by_field.contains_key("AccountType"));
     assert!(stats.errors_by_field.contains_key("Balance"));
 }
+
+#[test]
+fn engine_can_validate_real_card_and_customer_csv() {
+    let root = find_repo_root();
+    let engine = Engine::discover().expect("engine discovery should succeed");
+
+    let card_report = engine
+        .validate("card", &root.join("files/card.csv"))
+        .expect("validate card should succeed");
+    assert!(card_report.success);
+    let card_stats = card_report.stats.expect("card stats present");
+    assert!(card_stats.header_valid);
+    assert_eq!(card_stats.valid_lines, 6);
+    assert_eq!(card_stats.invalid_lines, 0);
+
+    let customer_report = engine
+        .validate("customer", &root.join("files/customer.csv"))
+        .expect("validate customer should succeed");
+    assert!(customer_report.success);
+    let customer_stats = customer_report.stats.expect("customer stats present");
+    assert!(customer_stats.header_valid);
+    assert_eq!(customer_stats.valid_lines, 6);
+    assert_eq!(customer_stats.invalid_lines, 0);
+}

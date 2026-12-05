@@ -1,0 +1,6 @@
+CustomerId|FirstName|LastName|Email|DateOfBirth|CountryCode|CustomerStatus|CreatedDate
+4fa5727b-2403-b7ee-758d-18c0c636ad0f|Alice|Morgan|alice.morgan@example.com|1988-04-12|GB|Active|2024-01-15
+62379857-f545-808c-acd5-62d7130423f2|Lukas|Weber|lukas.weber@example.de|1991-09-23|DE|Active|2024-02-20
+3f25840f-9713-cee7-c03b-8c6d44a6550a|Maya|Patel|maya.patel@example.com|1985-11-02|US|Active|2024-03-10
+c9323c13-ea97-14b7-8f3e-4562c5072564|Claire|Dubois|claire.dubois@example.fr|1979-06-18|FR|Inactive|2023-11-05
+c9bd0c8d-c252-4e81-b300-0aa4005bed3d|Liam|Byrne|liam.byrne@example.ie|1993-02-07|IE|Suspended|2024-04-01
