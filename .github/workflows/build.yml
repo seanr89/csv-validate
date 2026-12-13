@@ -186,7 +186,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report \
-            --ignore-filename-regex 'crates/csv-validate-gui/src/(app|main)\.rs|crates/csv-validate-cli/src/main\.rs' \
+            --ignore-filename-regex 'crates/csv-validate-gui/src/(app(/.*)?|main)\.rs|crates/csv-validate-cli/src/main\.rs' \
             --fail-under-lines 80
 
       - name: Upload coverage artifacts

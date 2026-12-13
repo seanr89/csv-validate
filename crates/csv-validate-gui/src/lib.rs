@@ -7,7 +7,10 @@ pub use csv_validate_core::models as model;
 
 pub mod engine;
 pub mod export;
+pub mod history;
 pub mod inspector;
+pub mod settings;
+pub mod storage;
 
 /// Embedded 256×256 RGBA PNG application icon used for native window and dock chrome.
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon-256.png");
@@ -45,6 +48,31 @@ pub fn format_count(value: u64) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Format a delimiter string into a human-friendly badge label.
+pub fn format_delimiter_badge(delimiter: &str) -> String {
+    match delimiter {
+        "\t" => "TAB".into(),
+        " " => "SPACE".into(),
+        "|" => "| (Pipe)".into(),
+        "," => ", (Comma)".into(),
+        ";" => "; (Semicolon)".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Format a millisecond duration cleanly for display (`ms`, `s`, or `m s`).
+pub fn format_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        format!("{:.2} s", ms as f64 / 1_000.0)
+    } else {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) as f64 / 1_000.0;
+        format!("{mins}m {secs:.1}s")
+    }
 }
 
 /// Guess the specification for a file by matching its stem against spec names
@@ -131,5 +159,20 @@ mod tests {
         assert_eq!(format_bytes(1024), "1.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
         assert_eq!(format_count(1_000_000_000), "1,000,000,000");
+    }
+
+    #[test]
+    fn formats_delimiter_badges_and_durations() {
+        assert_eq!(format_delimiter_badge("\t"), "TAB");
+        assert_eq!(format_delimiter_badge(" "), "SPACE");
+        assert_eq!(format_delimiter_badge("|"), "| (Pipe)");
+        assert_eq!(format_delimiter_badge(","), ", (Comma)");
+        assert_eq!(format_delimiter_badge(";"), "; (Semicolon)");
+        assert_eq!(format_delimiter_badge("::"), "::");
+
+        assert_eq!(format_duration_ms(0), "0 ms");
+        assert_eq!(format_duration_ms(850), "850 ms");
+        assert_eq!(format_duration_ms(1250), "1.25 s");
+        assert_eq!(format_duration_ms(65_500), "1m 5.5s");
     }
 }

@@ -24,8 +24,8 @@ fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("CSV Validate")
         .with_app_id("com.seanr89.csv-validate")
-        .with_inner_size([1120.0, 740.0])
-        .with_min_inner_size([860.0, 560.0])
+        .with_inner_size([1240.0, 800.0])
+        .with_min_inner_size([960.0, 620.0])
         .with_drag_and_drop(true);
     match csv_validate_gui::load_app_icon() {
         Ok(icon) => viewport = viewport.with_icon(icon),

@@ -3,15 +3,24 @@
 //! Calls [`csv_validate_core`] directly on a worker thread, eliminating external
 //! sidecar process discovery, runtime dependencies, and JSON IPC overhead.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, Result, bail};
 use csv_validate_core::{
-    CURRENT_SCHEMA_VERSION, SPEC_DIR_ENV, SpecDescriptor, SpecListReport, SpecificationSelector,
-    ValidationOptions, ValidationProgress, ValidationReport, ValidatorService,
+    CURRENT_SCHEMA_VERSION, FileConfig, SPEC_DIR_ENV, SpecDescriptor, SpecInferOptions,
+    SpecListReport, SpecificationSelector, ValidationOptions, ValidationProgress, ValidationReport,
+    ValidatorService, format_inferred_spec_json, infer_spec_from_file,
     resolve_specifications_directory,
 };
+
+/// Result of scanning a specifications directory, including non-fatal load diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSpecs {
+    pub report: SpecListReport,
+    pub load_errors: Vec<String>,
+}
 
 /// In-process validation engine backed by [`csv_validate_core`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +69,13 @@ impl Engine {
 
     /// Load and list all populated specifications in-process.
     pub fn list_specs(&self) -> Result<SpecListReport> {
+        Ok(self.list_specs_with_diagnostics()?.report)
+    }
+
+    /// Load and list all populated specifications along with any directory load errors.
+    pub fn list_specs_with_diagnostics(&self) -> Result<LoadedSpecs> {
         let selector = SpecificationSelector::from_directory(&self.spec_dir);
+        let load_errors = selector.load_errors().to_vec();
         let mut specs: Vec<SpecDescriptor> = selector
             .get_available_file_types()
             .into_iter()
@@ -86,11 +101,57 @@ impl Engine {
                 .then_with(|| a.file_type.cmp(&b.file_type))
         });
 
-        Ok(SpecListReport {
-            schema_version: CURRENT_SCHEMA_VERSION,
-            spec_directory: Some(self.spec_dir.display().to_string()),
-            specs,
+        Ok(LoadedSpecs {
+            report: SpecListReport {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                spec_directory: Some(self.spec_dir.display().to_string()),
+                specs,
+            },
+            load_errors,
         })
+    }
+
+    /// Format a loaded specification as pretty-printed JSON for inspection or export.
+    pub fn format_spec_json(&self, file_type: &str) -> Result<String> {
+        let selector = SpecificationSelector::from_directory(&self.spec_dir);
+        let Some(cfg) = selector.get_file_config(file_type) else {
+            bail!("Unknown specification '{file_type}'.");
+        };
+        format_inferred_spec_json(cfg, Some("./spec.schema.json"))
+            .context("Unable to serialize specification to JSON")
+    }
+
+    /// Infer a starter specification from a sample delimited file and format its JSON.
+    pub fn infer_spec(
+        &self,
+        file: &Path,
+        options: &SpecInferOptions,
+    ) -> Result<(FileConfig, String)> {
+        if !file.is_file() {
+            bail!("Sample file not found: {}", file.display());
+        }
+        let cfg = infer_spec_from_file(file, options)
+            .with_context(|| format!("Unable to infer specification from '{}'", file.display()))?;
+        let json = format_inferred_spec_json(&cfg, Some("./spec.schema.json"))
+            .context("Unable to serialize inferred specification")?;
+        Ok((cfg, json))
+    }
+
+    /// Validate that `json` parses as a [`FileConfig`] and write it to `path`.
+    pub fn save_spec_json(path: &Path, json: &str) -> Result<()> {
+        let parsed: FileConfig =
+            serde_json::from_str(json).context("Specification JSON is not a valid FileConfig")?;
+        if parsed.file_type.trim().is_empty() {
+            bail!("Specification 'fileType' cannot be empty.");
+        }
+        if parsed.delimiter.is_empty() {
+            bail!("Specification 'delimiter' cannot be empty.");
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Unable to create directory '{}'", parent.display()))?;
+        }
+        fs::write(path, json).with_context(|| format!("Unable to write '{}'", path.display()))
     }
 
     /// Validate `file` against `spec` in-process, returning the structured [`ValidationReport`].
@@ -244,5 +305,53 @@ mod tests {
         let stats = report.stats.unwrap();
         assert!(stats.truncated);
         assert!(stats.data_lines < 100);
+    }
+
+    #[test]
+    fn list_specs_with_diagnostics_surfaces_broken_specs() {
+        let specs = create_temp_specs_dir();
+        fs::write(specs.path().join("Broken_Spec.json"), "{ bad json").unwrap();
+
+        let engine = Engine::from_spec_dir(specs.path()).unwrap();
+        let loaded = engine.list_specs_with_diagnostics().unwrap();
+        assert_eq!(loaded.report.specs.len(), 1);
+        assert_eq!(loaded.load_errors.len(), 1);
+        assert!(loaded.load_errors[0].contains("Broken_Spec.json"));
+    }
+
+    #[test]
+    fn format_infer_and_save_spec_json_work_end_to_end() {
+        let specs = create_temp_specs_dir();
+        let engine = Engine::from_spec_dir(specs.path()).unwrap();
+
+        let json = engine.format_spec_json("account").unwrap();
+        assert!(json.contains("\"fileType\": \"account\""));
+        assert!(engine.format_spec_json("missing").is_err());
+
+        let sample_csv = specs.path().join("invoices.csv");
+        fs::write(
+            &sample_csv,
+            "InvoiceId,Amount,Paid\n1001,45.25,true\n1002,10.00,false\n",
+        )
+        .unwrap();
+        let (cfg, inferred_json) = engine
+            .infer_spec(&sample_csv, &SpecInferOptions::default())
+            .unwrap();
+        assert_eq!(cfg.file_type, "invoices");
+        assert_eq!(cfg.validation_configs.len(), 3);
+
+        let saved_path = specs.path().join("nested/Invoices_Spec.json");
+        Engine::save_spec_json(&saved_path, &inferred_json).unwrap();
+        assert!(saved_path.is_file());
+
+        // Reject invalid JSON or missing required fields.
+        assert!(Engine::save_spec_json(&saved_path, "{").is_err());
+        assert!(
+            Engine::save_spec_json(
+                &saved_path,
+                r#"{"fileType":"","delimiter":",","headerLine":true,"validationConfigs":[]}"#
+            )
+            .is_err()
+        );
     }
 }
