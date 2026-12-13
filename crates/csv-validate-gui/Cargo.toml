@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 csv-validate-core = { path = "../csv-validate-core" }
 eframe.workspace = true
 rfd.workspace = true
