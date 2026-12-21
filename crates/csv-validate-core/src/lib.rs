@@ -27,7 +27,10 @@ pub use rules::{
     AllowedValuesFieldRule, FieldRule, FieldRuleResult, LengthFieldRule, RequiredFieldRule,
     RuleMessageFormatter, TypeFieldRule,
 };
-pub use selector::{SPEC_DIR_ENV, SpecificationSelector, resolve_specifications_directory};
+pub use selector::{
+    SPEC_DIR_ENV, SpecificationSelector, parse_and_validate_spec_json,
+    resolve_specifications_directory, validate_file_config,
+};
 pub use service::ValidatorService;
 pub use spec_inferrer::{SpecInferOptions, format_inferred_spec_json, infer_spec_from_file};
 pub use type_validator::{

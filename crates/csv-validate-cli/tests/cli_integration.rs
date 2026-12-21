@@ -660,3 +660,146 @@ fn show_spec_and_list_specs_all_work_end_to_end() {
     let all_val: Value = serde_json::from_slice(&list_all_json.stdout).unwrap();
     assert_eq!(all_val["templates"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn init_spec_header_only_csv_with_template_defaults_round_trips() {
+    let temp = tempfile::tempdir().unwrap();
+    let header_only = temp.path().join("header_only.csv");
+    fs::write(&header_only, "Id|Status|Notes\n").unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    let out_spec = spec_dir.join("HeaderOnly_Spec.json");
+
+    let init_out = Command::new(bin())
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&header_only)
+        .arg("--nullable-default")
+        .arg("--map-by-header")
+        .arg("--has-footer")
+        .arg("--output")
+        .arg(&out_spec)
+        .output()
+        .unwrap();
+    assert_eq!(init_out.status.code(), Some(0));
+    assert!(out_spec.is_file());
+
+    let list_out = Command::new(bin())
+        .arg("--list-specs")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(list_out.status.code(), Some(0));
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let entry = &list_json["specs"][0];
+    assert_eq!(entry["fileType"], "header_only");
+    assert_eq!(entry["mapByHeader"], true);
+    assert_eq!(entry["hasFooter"], true);
+
+    // Matching data file with reordered headers and empty cells passes validation.
+    let data = temp.path().join("data.csv");
+    fs::write(&data, "Notes|Id|Status\n|1|Open\n").unwrap();
+    let val_out = Command::new(bin())
+        .arg("--spec")
+        .arg("header_only")
+        .arg("--file")
+        .arg(&data)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(val_out.status.code(), Some(0));
+    let val_json: Value = serde_json::from_slice(&val_out.stdout).unwrap();
+    assert_eq!(val_json["stats"]["invalidLines"], 0);
+}
+
+#[test]
+fn init_spec_supports_no_length_bounds_and_infer_allowed_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let csv = temp.path().join("tickets.csv");
+    fs::write(
+        &csv,
+        "State,Title\nOpen,one\nClosed,two\nOpen,three\nPending,four\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--no-length-bounds")
+        .arg("--infer-allowed-values")
+        .arg("3")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let spec: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(spec["validationConfigs"][0].get("minLength").is_none());
+    assert!(spec["validationConfigs"][0].get("maxLength").is_none());
+    assert_eq!(
+        spec["validationConfigs"][0]["allowedValues"],
+        serde_json::json!(["Closed", "Open", "Pending"])
+    );
+    assert!(spec["validationConfigs"][1].get("allowedValues").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn init_spec_edit_flag_uses_editor_and_validates_result() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let csv = temp.path().join("orders.csv");
+    fs::write(&csv, "OrderId,Amount\n1,12.50\n").unwrap();
+
+    let ok_editor = temp.path().join("ok_ed.sh");
+    fs::write(
+        &ok_editor,
+        "#!/bin/sh\nsed 's/\"fileType\": \"orders\"/\"fileType\": \"orders_v2\"/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&ok_editor).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&ok_editor, perms).unwrap();
+
+    let out_ok = Command::new(bin())
+        .env("EDITOR", &ok_editor)
+        .env_remove("VISUAL")
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--edit")
+        .output()
+        .unwrap();
+    assert_eq!(out_ok.status.code(), Some(0));
+    let spec: Value = serde_json::from_slice(&out_ok.stdout).unwrap();
+    assert_eq!(spec["fileType"], "orders_v2");
+
+    let bad_editor = temp.path().join("bad_ed.sh");
+    fs::write(
+        &bad_editor,
+        "#!/bin/sh\nsed 's/\"index\": 1/\"index\": 0/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
+    let mut perms2 = fs::metadata(&bad_editor).unwrap().permissions();
+    perms2.set_mode(0o755);
+    fs::set_permissions(&bad_editor, perms2).unwrap();
+
+    let rejected_out = temp.path().join("rejected.json");
+    let out_bad = Command::new(bin())
+        .env("EDITOR", &bad_editor)
+        .env_remove("VISUAL")
+        .arg("init-spec")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--edit")
+        .arg("--output")
+        .arg(&rejected_out)
+        .output()
+        .unwrap();
+    assert_eq!(out_bad.status.code(), Some(2));
+    assert!(!rejected_out.exists());
+    let stderr = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(stderr.contains("duplicate column index 0"), "{stderr}");
+}

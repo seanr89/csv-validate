@@ -18,7 +18,9 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 
-use csv_validate_core::{FileConfig, SpecInferOptions, TemplateEntry};
+use csv_validate_core::{
+    FileConfig, SpecInferOptions, TemplateEntry, parse_and_validate_spec_json,
+};
 use csv_validate_gui::engine::{Engine, LoadedSpecs};
 use csv_validate_gui::history::{HistoryFilter, RunHistoryStore};
 use csv_validate_gui::inspector::{self, ErrorFilter, ErrorRow};
@@ -26,6 +28,7 @@ use csv_validate_gui::model::{
     SpecDescriptor, ValidationOptions, ValidationProgress, ValidationReport,
 };
 use csv_validate_gui::settings::{AppSettings, ThemeMode, TriStateOverride};
+use csv_validate_gui::spec_editor::SpecEditorDraft;
 use csv_validate_gui::{export, guess_spec, load_app_icon, storage};
 
 use self::components::{icon_button, pill_badge, toast_banner};
@@ -231,6 +234,7 @@ pub struct SpecBrowserState {
     pub cached_json_for: Option<String>,
     pub cached_json: String,
     pub infer_modal: InferModalState,
+    pub editor: Option<SpecEditorDraft>,
 }
 
 impl Default for SpecBrowserState {
@@ -245,6 +249,7 @@ impl Default for SpecBrowserState {
             cached_json_for: None,
             cached_json: String::new(),
             infer_modal: InferModalState::default(),
+            editor: None,
         }
     }
 }
@@ -258,8 +263,15 @@ pub struct InferModalState {
     pub header_line: bool,
     pub quoting: bool,
     pub max_rows: String,
+    pub include_length_bounds: bool,
+    pub default_nullable: bool,
+    pub infer_allowed_values: String,
+    pub map_by_header: bool,
+    pub has_footer: bool,
     pub running: bool,
-    pub result: Option<(FileConfig, String)>,
+    pub inferred_config: Option<FileConfig>,
+    pub edited_json: String,
+    pub validation_errors: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -273,8 +285,15 @@ impl Default for InferModalState {
             header_line: true,
             quoting: false,
             max_rows: String::new(),
+            include_length_bounds: true,
+            default_nullable: false,
+            infer_allowed_values: String::new(),
+            map_by_header: false,
+            has_footer: false,
             running: false,
-            result: None,
+            inferred_config: None,
+            edited_json: String::new(),
+            validation_errors: Vec::new(),
             error: None,
         }
     }
@@ -489,22 +508,59 @@ impl ClientApp {
         };
         let file_type =
             (!modal.file_type.trim().is_empty()).then(|| modal.file_type.trim().to_string());
-        let max_rows = modal
-            .max_rows
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0);
+        let max_rows = {
+            let trimmed = modal.max_rows.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                match trimmed.parse::<usize>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        modal.error = Some(format!(
+                            "Invalid max rows '{trimmed}': must be a positive integer (>= 1)."
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+        let infer_allowed_values_max_distinct = {
+            let trimmed = modal.infer_allowed_values.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                match trimmed.parse::<usize>() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => {
+                        modal.error = Some(format!(
+                            "Invalid allowed values max distinct '{trimmed}': must be a positive integer (>= 1)."
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+        if modal.map_by_header && !modal.header_line {
+            modal.error = Some("'Map by header' requires 'Header row' to be enabled.".into());
+            return;
+        }
         let options = SpecInferOptions {
             file_type,
             delimiter,
             header_line: modal.header_line,
             quoting: modal.quoting.then_some(true),
             max_rows,
+            include_length_bounds: modal.include_length_bounds,
+            default_nullable: modal.default_nullable,
+            infer_allowed_values_max_distinct,
+            map_by_header: modal.map_by_header,
+            has_footer: modal.has_footer,
         };
         modal.running = true;
         modal.error = None;
-        modal.result = None;
+        modal.inferred_config = None;
+        modal.edited_json.clear();
+        modal.validation_errors.clear();
 
         let engine = engine.clone();
         let tx = self.tx.clone();
@@ -604,8 +660,12 @@ impl ClientApp {
                     let modal = &mut self.spec_browser.infer_modal;
                     modal.running = false;
                     match result {
-                        Ok(pair) => {
-                            modal.result = Some(pair);
+                        Ok((cfg, json)) => {
+                            modal.validation_errors = parse_and_validate_spec_json(&json)
+                                .err()
+                                .unwrap_or_default();
+                            modal.inferred_config = Some(cfg);
+                            modal.edited_json = json;
                             modal.error = None;
                         }
                         Err(err) => {

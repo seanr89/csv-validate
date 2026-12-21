@@ -395,6 +395,50 @@ fn load_file_config(path: &Path) -> Result<FileConfig, String> {
     parse_file_config(path, &contents)
 }
 
+/// Validates an in-memory [`FileConfig`] using the same rules enforced at load time by
+/// [`SpecificationSelector`], returning all validation errors found (empty when valid).
+pub fn validate_file_config(config: &FileConfig) -> Vec<String> {
+    let raw = RawFileConfig {
+        file_type: Some(config.file_type.clone()),
+        delimiter: Some(config.delimiter.clone()),
+        header_line: config.header_line,
+        has_footer: config.has_footer,
+        quoting: config.quoting,
+        map_by_header: config.map_by_header,
+        validation_configs: Some(
+            config
+                .validation_configs
+                .iter()
+                .map(|c| {
+                    Some(RawValidationConfig {
+                        name: Some(c.name.clone()),
+                        kind: Some(c.kind.clone()),
+                        index: c.index,
+                        is_nullable: c.is_nullable,
+                        min_length: c.min_length,
+                        max_length: c.max_length,
+                        allowed_values: c.allowed_values.clone(),
+                        formats: c.formats.clone(),
+                        error_message: c.error_message.clone(),
+                    })
+                })
+                .collect(),
+        ),
+    };
+
+    match validate_raw_file_config_all(raw) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors,
+    }
+}
+
+/// Parses specification JSON and validates it using the same rules enforced at load time by
+/// [`SpecificationSelector`], returning all validation errors found on failure.
+pub fn parse_and_validate_spec_json(json: &str) -> Result<FileConfig, Vec<String>> {
+    let raw: RawFileConfig = serde_json::from_str(json).map_err(|err| vec![err.to_string()])?;
+    validate_raw_file_config_all(raw)
+}
+
 fn parse_file_config(path: &Path, contents: &str) -> Result<FileConfig, String> {
     let raw: RawFileConfig = serde_json::from_str(contents).map_err(|err| {
         format!(
@@ -403,17 +447,23 @@ fn parse_file_config(path: &Path, contents: &str) -> Result<FileConfig, String> 
         )
     })?;
 
-    validate_raw_file_config(path, raw)
+    validate_raw_file_config_all(raw).map_err(|errors| {
+        format!(
+            "Error in specification file '{}': {}",
+            path.display(),
+            errors[0]
+        )
+    })
 }
 
-fn validate_raw_file_config(path: &Path, raw: RawFileConfig) -> Result<FileConfig, String> {
+fn validate_raw_file_config_all(raw: RawFileConfig) -> Result<FileConfig, Vec<String>> {
+    let mut errors = Vec::new();
+
     let file_type = match raw.file_type {
         Some(ft) if !ft.trim().is_empty() => ft,
         _ => {
-            return Err(format!(
-                "Error in specification file '{}': 'fileType' is required.",
-                path.display()
-            ));
+            errors.push("'fileType' is required.".to_string());
+            String::new()
         }
     };
 
@@ -421,148 +471,154 @@ fn validate_raw_file_config(path: &Path, raw: RawFileConfig) -> Result<FileConfi
     let delimiter = match raw.delimiter {
         Some(d) if !d.is_empty() => d,
         _ => {
-            return Err(format!(
-                "Error in specification file '{}': 'delimiter' is required.",
-                path.display()
-            ));
+            errors.push("'delimiter' is required.".to_string());
+            String::new()
         }
     };
 
-    if raw.map_by_header && !raw.header_line {
-        return Err(format!(
-            "Error in specification file '{}': 'mapByHeader' requires 'headerLine' to be true.",
-            path.display()
+    if raw.quoting && !delimiter.is_empty() && delimiter.len() != 1 {
+        errors.push(format!(
+            "'quoting' requires a single-byte ASCII delimiter, got '{delimiter}'."
         ));
     }
 
-    let raw_cols = raw.validation_configs.ok_or_else(|| {
-        format!(
-            "Error in specification file '{}': 'validationConfigs' is required.",
-            path.display()
-        )
-    })?;
+    if raw.map_by_header && !raw.header_line {
+        errors.push("'mapByHeader' requires 'headerLine' to be true.".to_string());
+    }
 
-    let mut validation_configs = Vec::with_capacity(raw_cols.len());
-    let mut seen_indices = HashSet::with_capacity(raw_cols.len());
-    let mut seen_names = HashSet::with_capacity(raw_cols.len());
+    let mut validation_configs = Vec::new();
+    match raw.validation_configs {
+        None => errors.push("'validationConfigs' is required.".to_string()),
+        Some(raw_cols) => {
+            validation_configs.reserve(raw_cols.len());
+            let mut seen_indices = HashSet::with_capacity(raw_cols.len());
+            let mut seen_names = HashSet::with_capacity(raw_cols.len());
+            let col_count = raw_cols.len();
+            let mut had_null_entry = false;
 
-    for (i, maybe_col) in raw_cols.into_iter().enumerate() {
-        let Some(col) = maybe_col else {
-            return Err(format!(
-                "Error in specification file '{}': validationConfig entry {i} is null.",
-                path.display()
-            ));
-        };
+            for (i, maybe_col) in raw_cols.into_iter().enumerate() {
+                let Some(col) = maybe_col else {
+                    had_null_entry = true;
+                    errors.push(format!("validationConfig entry {i} is null."));
+                    continue;
+                };
 
-        let Some(name) = col.name.filter(|n| !n.trim().is_empty()) else {
-            return Err(format!(
-                "Error in specification file '{}': column at index {} (entry {i}) is missing 'name'.",
-                path.display(),
-                col.index
-            ));
-        };
+                let name = match col.name.filter(|n| !n.trim().is_empty()) {
+                    Some(n) => {
+                        let norm_name = n.trim().to_lowercase();
+                        if !seen_names.insert(norm_name) {
+                            errors.push(format!("duplicate column name '{n}'."));
+                        }
+                        n
+                    }
+                    None => {
+                        errors.push(format!(
+                            "column at index {} (entry {i}) is missing 'name'.",
+                            col.index
+                        ));
+                        String::new()
+                    }
+                };
+                let label = if name.is_empty() {
+                    format!("#{i}")
+                } else {
+                    name.clone()
+                };
 
-        let norm_name = name.trim().to_lowercase();
-        if !seen_names.insert(norm_name) {
-            return Err(format!(
-                "Error in specification file '{}': duplicate column name '{name}'.",
-                path.display()
-            ));
-        }
+                let kind = match col.kind.filter(|t| !t.trim().is_empty()) {
+                    Some(t) => {
+                        if !is_supported_type(&t) {
+                            errors.push(format!(
+                                "column '{label}' has unsupported type '{t}'. Supported types: {}.",
+                                SUPPORTED_TYPES.join(", ")
+                            ));
+                        }
+                        t
+                    }
+                    None => {
+                        errors.push(format!(
+                            "column '{label}' at index {} is missing 'type'.",
+                            col.index
+                        ));
+                        String::new()
+                    }
+                };
 
-        let Some(kind) = col.kind.filter(|t| !t.trim().is_empty()) else {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' at index {} is missing 'type'.",
-                path.display(),
-                col.index
-            ));
-        };
-
-        if !is_supported_type(&kind) {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' has unsupported type '{kind}'. Supported types: {}.",
-                path.display(),
-                SUPPORTED_TYPES.join(", ")
-            ));
-        }
-
-        if col.index < 0 {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' has negative index {}.",
-                path.display(),
-                col.index
-            ));
-        }
-
-        if !seen_indices.insert(col.index) {
-            return Err(format!(
-                "Error in specification file '{}': duplicate column index {} on column '{name}'.",
-                path.display(),
-                col.index
-            ));
-        }
-
-        if let Some(min_len) = col.min_length
-            && min_len < 0
-        {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' has negative minLength ({min_len}).",
-                path.display()
-            ));
-        }
-
-        if let Some(max_len) = col.max_length
-            && max_len < 0
-        {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' has negative maxLength ({max_len}).",
-                path.display()
-            ));
-        }
-
-        if let (Some(min_len), Some(max_len)) = (col.min_length, col.max_length)
-            && min_len > max_len
-        {
-            return Err(format!(
-                "Error in specification file '{}': column '{name}' has minLength ({min_len}) > maxLength ({max_len}).",
-                path.display()
-            ));
-        }
-
-        if let Some(ref fmts) = col.formats {
-            for fmt in fmts {
-                if fmt.trim().is_empty() || !is_valid_dotnet_format(fmt) {
-                    return Err(format!(
-                        "Error in specification file '{}': column '{name}' has invalid date/time format '{fmt}'.",
-                        path.display()
+                if col.index < 0 {
+                    errors.push(format!(
+                        "column '{label}' has negative index {}.",
+                        col.index
                     ));
+                } else if !seen_indices.insert(col.index) {
+                    errors.push(format!(
+                        "duplicate column index {} on column '{label}'.",
+                        col.index
+                    ));
+                }
+
+                if let Some(min_len) = col.min_length
+                    && min_len < 0
+                {
+                    errors.push(format!(
+                        "column '{label}' has negative minLength ({min_len})."
+                    ));
+                }
+
+                if let Some(max_len) = col.max_length
+                    && max_len < 0
+                {
+                    errors.push(format!(
+                        "column '{label}' has negative maxLength ({max_len})."
+                    ));
+                }
+
+                if let (Some(min_len), Some(max_len)) = (col.min_length, col.max_length)
+                    && min_len > max_len
+                {
+                    errors.push(format!(
+                        "column '{label}' has minLength ({min_len}) > maxLength ({max_len})."
+                    ));
+                }
+
+                if let Some(ref fmts) = col.formats {
+                    for fmt in fmts {
+                        if fmt.trim().is_empty() || !is_valid_dotnet_format(fmt) {
+                            errors.push(format!(
+                                "column '{label}' has invalid date/time format '{fmt}'."
+                            ));
+                        }
+                    }
+                }
+
+                validation_configs.push(ValidationConfig {
+                    name,
+                    kind,
+                    index: col.index,
+                    is_nullable: col.is_nullable,
+                    min_length: col.min_length,
+                    max_length: col.max_length,
+                    allowed_values: col.allowed_values,
+                    formats: col.formats,
+                    error_message: col.error_message,
+                });
+            }
+
+            if !had_null_entry && col_count > 0 {
+                for expected_idx in 0..(col_count as i32) {
+                    if !seen_indices.contains(&expected_idx) {
+                        errors.push(format!(
+                            "column indices must be contiguous starting at 0 (expected 0..={}; missing index {expected_idx}).",
+                            col_count - 1
+                        ));
+                        break;
+                    }
                 }
             }
         }
-
-        validation_configs.push(ValidationConfig {
-            name,
-            kind,
-            index: col.index,
-            is_nullable: col.is_nullable,
-            min_length: col.min_length,
-            max_length: col.max_length,
-            allowed_values: col.allowed_values,
-            formats: col.formats,
-            error_message: col.error_message,
-        });
     }
 
-    if !validation_configs.is_empty() {
-        for expected_idx in 0..(validation_configs.len() as i32) {
-            if !seen_indices.contains(&expected_idx) {
-                return Err(format!(
-                    "Error in specification file '{}': column indices must be contiguous starting at 0 (expected 0..={}; missing index {expected_idx}).",
-                    path.display(),
-                    validation_configs.len() - 1
-                ));
-            }
-        }
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     Ok(FileConfig {
@@ -892,5 +948,109 @@ mod tests {
         assert!(selector.source_path_for("dup").is_none());
         assert!(selector.get_template("   ").is_none());
         assert!(selector.get_template("missing").is_none());
+    }
+
+    #[test]
+    fn validate_file_config_and_parse_and_validate_spec_json_collect_all_errors() {
+        let valid_cfg = FileConfig {
+            file_type: "orders".into(),
+            delimiter: ",".into(),
+            header_line: true,
+            has_footer: false,
+            quoting: true,
+            map_by_header: true,
+            validation_configs: vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Created", "date")
+                    .with_index(1)
+                    .with_formats(vec!["yyyy-MM-dd".into()]),
+            ],
+        };
+        assert!(validate_file_config(&valid_cfg).is_empty());
+
+        let invalid_cfg = FileConfig {
+            file_type: "   ".into(),
+            delimiter: "::".into(),
+            header_line: false,
+            has_footer: false,
+            quoting: true,
+            map_by_header: true,
+            validation_configs: vec![
+                ValidationConfig::new("", "uuid")
+                    .with_index(0)
+                    .with_min_length(Some(10))
+                    .with_max_length(Some(5)),
+                ValidationConfig::new("Dup", "date")
+                    .with_index(0)
+                    .with_formats(vec!["yyyyy-MM-dd".into()]),
+                ValidationConfig::new("dup", "string")
+                    .with_index(-1)
+                    .with_min_length(Some(-2))
+                    .with_max_length(Some(-1)),
+            ],
+        };
+        let errs = validate_file_config(&invalid_cfg);
+        assert!(errs.iter().any(|e| e.contains("'fileType' is required")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("'quoting' requires a single-byte ASCII delimiter"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("'mapByHeader' requires 'headerLine' to be true"))
+        );
+        assert!(errs.iter().any(|e| e.contains("missing 'name'")));
+        assert!(errs.iter().any(|e| e.contains("unsupported type 'uuid'")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("minLength (10) > maxLength (5)"))
+        );
+        assert!(errs.iter().any(|e| e.contains("duplicate column index 0")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid date/time format 'yyyyy-MM-dd'"))
+        );
+        assert!(errs.iter().any(|e| e.contains("duplicate column name")));
+        assert!(errs.iter().any(|e| e.contains("negative index -1")));
+        assert!(errs.iter().any(|e| e.contains("negative minLength (-2)")));
+        assert!(errs.iter().any(|e| e.contains("negative maxLength (-1)")));
+        assert!(errs.iter().any(|e| e.contains("contiguous starting at 0")));
+
+        // JSON syntax error
+        let syntax_err = parse_and_validate_spec_json("{ not valid json").unwrap_err();
+        assert_eq!(syntax_err.len(), 1);
+
+        // Missing validationConfigs + empty delimiter
+        let missing_cols =
+            parse_and_validate_spec_json(r#"{"fileType":"x","delimiter":""}"#).unwrap_err();
+        assert!(
+            missing_cols
+                .iter()
+                .any(|e| e.contains("'delimiter' is required"))
+        );
+        assert!(
+            missing_cols
+                .iter()
+                .any(|e| e.contains("'validationConfigs' is required"))
+        );
+
+        // Null entry in validationConfigs
+        let null_entry = parse_and_validate_spec_json(
+            r#"{"fileType":"x","delimiter":",","validationConfigs":[null]}"#,
+        )
+        .unwrap_err();
+        assert!(
+            null_entry
+                .iter()
+                .any(|e| e.contains("validationConfig entry 0 is null"))
+        );
+
+        // Valid JSON round-trips
+        let ok = parse_and_validate_spec_json(
+            r#"{"fileType":"ok","delimiter":"\t","headerLine":true,"validationConfigs":[{"name":"A","type":"string","index":0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.file_type, "ok");
+        assert_eq!(ok.delimiter, "\t");
     }
 }

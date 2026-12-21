@@ -4,8 +4,11 @@ use std::path::Path;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 
-use csv_validate_core::{SpecDescriptor, TemplateEntry, TemplateStatus};
-use csv_validate_gui::engine::Engine;
+use csv_validate_core::{
+    FileConfig, SpecDescriptor, TemplateEntry, TemplateStatus, parse_and_validate_spec_json,
+};
+use csv_validate_gui::engine::{Engine, spec_file_name};
+use csv_validate_gui::spec_editor::SpecEditorDraft;
 use csv_validate_gui::{format_delimiter_badge, storage};
 
 use super::super::components::{
@@ -20,6 +23,11 @@ use super::super::{
 };
 
 pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egui::Context) {
+    if app.spec_browser.editor.is_some() {
+        super::spec_editor::show(app, ui, palette, ctx);
+        return;
+    }
+
     // Top action bar
     card(ui, palette, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -62,6 +70,10 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egu
                 {
                     app.spec_browser.infer_modal.open = true;
                     app.spec_browser.infer_modal.error = None;
+                }
+
+                if secondary_button(ui, palette, Some(Icon::Plus), "New Template", true).clicked() {
+                    app.spec_browser.editor = Some(SpecEditorDraft::new_blank());
                 }
 
                 if let Ok(engine) = &app.engine {
@@ -237,6 +249,7 @@ fn show_overview(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
     );
 
     let mut inspect_id: Option<String> = None;
+    let mut edit_entry: Option<TemplateEntry> = None;
     let mut use_spec: Option<String> = None;
 
     card(ui, palette, |ui| {
@@ -358,6 +371,9 @@ fn show_overview(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
                                 if secondary_button(ui, palette, None, "Inspect", true).clicked() {
                                     inspect_id = Some(entry.id.clone());
                                 }
+                                if secondary_button(ui, palette, None, "Edit", true).clicked() {
+                                    edit_entry = Some((*entry).clone());
+                                }
                                 if entry.status == TemplateStatus::Valid
                                     && let Some(desc) = &entry.descriptor
                                     && primary_button(ui, palette, None, "Use", true).clicked()
@@ -372,6 +388,9 @@ fn show_overview(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
             });
     });
 
+    if let Some(entry) = edit_entry {
+        app.spec_browser.editor = Some(SpecEditorDraft::from_template_entry(&entry));
+    }
     if let Some(id) = inspect_id {
         app.spec_browser.selected = Some(id);
         app.spec_browser.cached_json_for = None;
@@ -611,14 +630,17 @@ fn template_detail_pane(
                     app.selected_spec = Some(desc.file_type.clone());
                     app.route = Route::Validate;
                 }
-                secondary_button(
+                if secondary_button(
                     ui,
                     palette,
                     Some(Icon::SlidersHorizontal),
                     "Edit Template",
-                    false,
+                    true,
                 )
-                .on_hover_text("Template editing coming in #25");
+                .clicked()
+                {
+                    app.spec_browser.editor = Some(SpecEditorDraft::from_template_entry(&entry));
+                }
                 if secondary_button(
                     ui,
                     palette,
@@ -1106,14 +1128,16 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
 
     let mut open = app.spec_browser.infer_modal.open;
     let mut trigger_infer = false;
-    let mut save_json: Option<(String, String)> = None;
+    let mut save_to_specs_dir: Option<(String, String)> = None;
+    let mut save_json_as: Option<(String, String)> = None;
     let mut copy_json: Option<String> = None;
+    let mut open_in_editor: Option<FileConfig> = None;
 
     egui::Window::new("Generate Specification from Sample CSV")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([680.0, 560.0])
+        .default_size([720.0, 620.0])
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             let modal = &mut app.spec_browser.infer_modal;
@@ -1135,7 +1159,9 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
                             .pick_file()
                     {
                         modal.sample_file = Some(path);
-                        modal.result = None;
+                        modal.inferred_config = None;
+                        modal.edited_json.clear();
+                        modal.validation_errors.clear();
                         modal.error = None;
                     }
                     match &modal.sample_file {
@@ -1193,10 +1219,29 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
                                 .desired_width(150.0),
                         );
 
-                        ui.checkbox(&mut modal.header_line, "Header row");
-                        ui.checkbox(&mut modal.quoting, "Force quoting");
+                        ui.label(
+                            RichText::new("Allowed values limit")
+                                .size(12.0)
+                                .color(palette.text_secondary),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut modal.infer_allowed_values)
+                                .hint_text("Off (e.g. 5)")
+                                .desired_width(130.0),
+                        )
+                        .on_hover_text("Infer allowedValues for string columns with at most N distinct values");
                         ui.end_row();
                     });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut modal.header_line, "Header row");
+                    ui.checkbox(&mut modal.quoting, "Force quoting");
+                    ui.checkbox(&mut modal.include_length_bounds, "Include length bounds");
+                    ui.checkbox(&mut modal.default_nullable, "Default nullable");
+                    ui.checkbox(&mut modal.map_by_header, "Map by header");
+                    ui.checkbox(&mut modal.has_footer, "Has footer");
+                });
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1218,30 +1263,103 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
                 ui.label(RichText::new(err).color(palette.danger));
             }
 
-            if let Some((cfg, json)) = &modal.result {
+            if !modal.edited_json.is_empty() || modal.inferred_config.is_some() {
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Inferred '{}' ({} columns, delimiter '{}')",
-                            cfg.file_type,
-                            cfg.validation_configs.len(),
-                            format_delimiter_badge(&cfg.delimiter)
-                        ))
-                        .strong()
-                        .color(palette.success),
-                    );
+                let is_valid = modal.validation_errors.is_empty() && !modal.edited_json.trim().is_empty();
+                let current_ft = modal
+                    .inferred_config
+                    .as_ref()
+                    .map(|c| c.file_type.clone())
+                    .unwrap_or_else(|| {
+                        if modal.file_type.trim().is_empty() {
+                            "custom".into()
+                        } else {
+                            modal.file_type.trim().to_string()
+                        }
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(cfg) = &modal.inferred_config {
+                        let summary_color = if is_valid {
+                            palette.success
+                        } else {
+                            palette.danger
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "'{}' ({} columns, delimiter '{}')",
+                                cfg.file_type,
+                                cfg.validation_configs.len(),
+                                format_delimiter_badge(&cfg.delimiter)
+                            ))
+                            .strong()
+                            .color(summary_color),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if primary_button(ui, palette, Some(Icon::Download), "Save Spec JSON…", true)
+                        if primary_button(
+                            ui,
+                            palette,
+                            Some(Icon::Download),
+                            "Save to Specs Dir",
+                            is_valid && app.engine.is_ok(),
+                        )
+                        .clicked()
+                        {
+                            save_to_specs_dir = Some((current_ft.clone(), modal.edited_json.clone()));
+                        }
+                        if secondary_button(
+                            ui,
+                            palette,
+                            Some(Icon::FolderOpen),
+                            "Save As…",
+                            is_valid,
+                        )
+                        .clicked()
+                        {
+                            save_json_as = Some((current_ft.clone(), modal.edited_json.clone()));
+                        }
+                        if secondary_button(ui, palette, Some(Icon::Copy), "Copy JSON", is_valid)
                             .clicked()
                         {
-                            save_json = Some((cfg.file_type.clone(), json.clone()));
+                            copy_json = Some(modal.edited_json.clone());
                         }
-                        if secondary_button(ui, palette, Some(Icon::Copy), "Copy JSON", true).clicked() {
-                            copy_json = Some(json.clone());
+                        if secondary_button(
+                            ui,
+                            palette,
+                            Some(Icon::SlidersHorizontal),
+                            "Open in Template Editor",
+                            modal.inferred_config.is_some()
+                                || serde_json::from_str::<FileConfig>(&modal.edited_json).is_ok(),
+                        )
+                        .clicked()
+                        {
+                            if let Ok(parsed) = serde_json::from_str::<FileConfig>(&modal.edited_json) {
+                                open_in_editor = Some(parsed);
+                            } else if let Some(cfg) = modal.inferred_config.clone() {
+                                open_in_editor = Some(cfg);
+                            }
                         }
                     });
                 });
+
+                if !modal.validation_errors.is_empty() {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(palette.danger_soft)
+                        .stroke(Stroke::new(1.0, palette.danger.gamma_multiply(0.5)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            for err in &modal.validation_errors {
+                                ui.label(
+                                    RichText::new(format!("• {err}"))
+                                        .size(11.5)
+                                        .color(palette.danger),
+                                );
+                            }
+                        });
+                }
+
                 ui.add_space(6.0);
                 subtle_well(ui, palette, |ui| {
                     egui::ScrollArea::vertical()
@@ -1249,12 +1367,24 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
                         .max_height(220.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            let mut preview = json.clone();
-                            ui.add(
-                                egui::TextEdit::multiline(&mut preview)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(ui.available_width()),
-                            );
+                            if ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut modal.edited_json)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(ui.available_width()),
+                                )
+                                .changed()
+                            {
+                                match parse_and_validate_spec_json(&modal.edited_json) {
+                                    Ok(cfg) => {
+                                        modal.inferred_config = Some(cfg);
+                                        modal.validation_errors.clear();
+                                    }
+                                    Err(errs) => {
+                                        modal.validation_errors = errs;
+                                    }
+                                }
+                            }
                         });
                 });
             }
@@ -1265,12 +1395,35 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
     if trigger_infer {
         app.start_infer_spec(ctx);
     }
+    if let Some(cfg) = open_in_editor {
+        let title = format!("Edit {} Template", cfg.file_type);
+        app.spec_browser.editor = Some(SpecEditorDraft::from_file_config(&cfg, None, title));
+        app.spec_browser.infer_modal.open = false;
+        app.route = Route::Specifications;
+    }
     if let Some(json) = copy_json {
         ctx.copy_text(json);
-        app.notify("Copied inferred specification JSON to clipboard", true);
+        app.notify("Copied specification JSON to clipboard", true);
     }
-    if let Some((file_type, json)) = save_json {
-        let pascal = storage_file_name(&file_type);
+    if let Some((file_type, json)) = save_to_specs_dir
+        && let Ok(engine) = &app.engine
+    {
+        let path = engine.default_spec_path(&file_type);
+        match Engine::save_spec_json(&path, &json) {
+            Ok(()) => {
+                app.spec_browser.infer_modal.open = false;
+                app.spec_browser.selected = Some(file_type);
+                app.spec_browser.view_mode = SpecViewMode::Detail;
+                app.refresh_engine_and_specs(ctx);
+                app.notify(format!("Saved specification to {}", path.display()), true);
+            }
+            Err(err) => {
+                app.spec_browser.infer_modal.error = Some(format!("{err:#}"));
+            }
+        }
+    }
+    if let Some((file_type, json)) = save_json_as {
+        let pascal = spec_file_name(&file_type);
         let mut dialog = rfd::FileDialog::new()
             .set_file_name(&pascal)
             .add_filter("JSON", &["json"]);
@@ -1284,6 +1437,7 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
                 Ok(()) => {
                     app.spec_browser.infer_modal.open = false;
                     app.spec_browser.selected = Some(file_type);
+                    app.spec_browser.view_mode = SpecViewMode::Detail;
                     app.refresh_engine_and_specs(ctx);
                     app.notify(format!("Saved specification to {}", path.display()), true);
                 }
@@ -1294,15 +1448,6 @@ pub fn show_infer_modal(app: &mut ClientApp, ctx: &egui::Context, palette: &Pale
         }
     }
     let _ = storage::GUI_DATA_DIR_ENV; // keep module path clean if unused
-}
-
-fn storage_file_name(file_type: &str) -> String {
-    let mut chars = file_type.chars();
-    let cap = match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "Custom".into(),
-    };
-    format!("{cap}_Spec.json")
 }
 
 fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
