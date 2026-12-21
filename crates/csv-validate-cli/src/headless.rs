@@ -24,7 +24,7 @@ Headless usage:
   csv-validate --list-specs [--all] [--format json|text] [--spec-dir <dir>] [--output <path>]
   csv-validate show-spec <fileType> [--spec-dir <dir>] [--format text|json] [--output <path>]
   csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
-  csv-validate init-spec --file <sample.csv> [--file-type <name>] [--delimiter <str>] [--no-header] [--quoting] [--max-rows <N>] [--output <path>]
+  csv-validate init-spec --file <sample.csv> [--file-type <name>] [--delimiter <str>] [--no-header] [--quoting] [--max-rows <N>] [--no-length-bounds] [--nullable-default] [--infer-allowed-values <N>] [--map-by-header] [--has-footer] [--edit] [--output <path>]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
 

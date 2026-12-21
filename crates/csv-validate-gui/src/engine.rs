@@ -12,7 +12,7 @@ use csv_validate_core::{
     CURRENT_SCHEMA_VERSION, FileConfig, SPEC_DIR_ENV, SpecDescriptor, SpecInferOptions,
     SpecListReport, SpecificationSelector, TemplateEntry, ValidationOptions, ValidationProgress,
     ValidationReport, ValidatorService, format_inferred_spec_json, infer_spec_from_file,
-    resolve_specifications_directory,
+    parse_and_validate_spec_json, resolve_specifications_directory,
 };
 
 /// Result of scanning a specifications directory, including all discovered templates
@@ -152,15 +152,15 @@ impl Engine {
         Ok((cfg, json))
     }
 
-    /// Validate that `json` parses as a [`FileConfig`] and write it to `path`.
+    /// Default target path `<spec_dir>/<FileType>_Spec.json` for a specification.
+    pub fn default_spec_path(&self, file_type: &str) -> PathBuf {
+        self.spec_dir.join(spec_file_name(file_type))
+    }
+
+    /// Validate `json` with [`parse_and_validate_spec_json`] and write it to `path`.
     pub fn save_spec_json(path: &Path, json: &str) -> Result<()> {
-        let parsed: FileConfig =
-            serde_json::from_str(json).context("Specification JSON is not a valid FileConfig")?;
-        if parsed.file_type.trim().is_empty() {
-            bail!("Specification 'fileType' cannot be empty.");
-        }
-        if parsed.delimiter.is_empty() {
-            bail!("Specification 'delimiter' cannot be empty.");
+        if let Err(errors) = parse_and_validate_spec_json(json) {
+            bail!("Invalid specification:\n- {}", errors.join("\n- "));
         }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
@@ -209,6 +209,29 @@ impl Engine {
             )
             .with_context(|| format!("Unable to validate '{}'", file.display()))
     }
+}
+
+/// Builds a safe `<FileType>_Spec.json` filename, stripping path separators and traversal segments.
+pub fn spec_file_name(file_type: &str) -> String {
+    let trimmed = file_type.trim();
+    let sanitized: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = sanitized.trim_matches('_');
+    let base = if clean.is_empty() { "Custom" } else { clean };
+    let mut chars = base.chars();
+    let cap = match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "Custom".into(),
+    };
+    format!("{cap}_Spec.json")
 }
 
 #[cfg(test)]
@@ -400,5 +423,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn save_spec_json_enforces_full_load_time_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Test_Spec.json");
+        let invalid_cases = [
+            // duplicate index
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"string","index":0},{"name":"B","type":"string","index":0}]}"#,
+            // empty column name
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"  ","type":"string","index":0}]}"#,
+            // unsupported type
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"uuid","index":0}]}"#,
+            // minLength > maxLength
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"string","index":0,"minLength":10,"maxLength":2}]}"#,
+            // invalid date format
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"date","index":0,"formats":["yyyyy-MM-dd"]}]}"#,
+            // mapByHeader without headerLine
+            r#"{"fileType":"t","delimiter":",","headerLine":false,"mapByHeader":true,"validationConfigs":[{"name":"A","type":"string","index":0}]}"#,
+            // quoting with multi-char delimiter
+            r#"{"fileType":"t","delimiter":"::","headerLine":true,"quoting":true,"validationConfigs":[{"name":"A","type":"string","index":0}]}"#,
+        ];
+
+        for body in invalid_cases {
+            assert!(
+                Engine::save_spec_json(&target, body).is_err(),
+                "expected rejection for: {body}"
+            );
+            assert!(!target.exists());
+        }
+
+        // Valid spec saves and reloads cleanly.
+        let valid = r#"{"fileType":"orders","delimiter":",","headerLine":true,"quoting":true,"mapByHeader":true,"validationConfigs":[{"name":"Id","type":"int","index":0},{"name":"Code","type":"string","index":1,"allowedValues":["A","B"]}]}"#;
+        let engine = Engine::from_spec_dir(dir.path()).unwrap();
+        let default_path = engine.default_spec_path("orders");
+        assert_eq!(default_path, dir.path().join("Orders_Spec.json"));
+        Engine::save_spec_json(&default_path, valid).unwrap();
+        let loaded = engine.list_specs_with_diagnostics().unwrap();
+        assert!(loaded.load_errors.is_empty());
+        assert_eq!(loaded.report.specs.len(), 1);
+        assert_eq!(loaded.report.specs[0].file_type, "orders");
+    }
+
+    #[test]
+    fn spec_file_name_sanitizes_path_traversal_and_special_chars() {
+        assert_eq!(spec_file_name("invoices"), "Invoices_Spec.json");
+        assert_eq!(spec_file_name("../evil/spec"), "Evil_spec_Spec.json");
+        assert_eq!(spec_file_name("   "), "Custom_Spec.json");
+        assert_eq!(spec_file_name("///"), "Custom_Spec.json");
     }
 }

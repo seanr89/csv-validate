@@ -33,6 +33,9 @@ pub enum Icon {
     ArrowRight,
     SlidersHorizontal,
     Cpu,
+    Plus,
+    ChevronUp,
+    ChevronDown,
 }
 
 /// Paints `icon` inside `rect` with proportional stroke weight.
@@ -335,6 +338,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 line((0.12, p), (0.24, p));
                 line((0.76, p), (0.88, p));
             }
+        }
+        Icon::Plus => {
+            line((0.50, 0.20), (0.50, 0.80));
+            line((0.20, 0.50), (0.80, 0.50));
+        }
+        Icon::ChevronUp => {
+            poly(&[(0.24, 0.62), (0.50, 0.36), (0.76, 0.62)]);
+        }
+        Icon::ChevronDown => {
+            poly(&[(0.24, 0.38), (0.50, 0.64), (0.76, 0.38)]);
         }
     }
 }

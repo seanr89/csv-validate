@@ -10,6 +10,7 @@ pub mod export;
 pub mod history;
 pub mod inspector;
 pub mod settings;
+pub mod spec_editor;
 pub mod storage;
 
 /// Embedded 256×256 RGBA PNG application icon used for native window and dock chrome.

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -47,6 +47,18 @@ pub struct SpecInferOptions {
     pub quoting: Option<bool>,
     /// Maximum number of data rows to inspect (`None` inspects all rows).
     pub max_rows: Option<usize>,
+    /// Emit observed `minLength`/`maxLength` bounds on inferred columns (defaults to `true`).
+    pub include_length_bounds: bool,
+    /// Default `isNullable` for columns even when no empty values were observed,
+    /// including header-only CSVs (defaults to `false`).
+    pub default_nullable: bool,
+    /// When `Some(max_distinct)`, infer `allowedValues` for string columns having
+    /// `1..=max_distinct` distinct non-empty values (defaults to `None`).
+    pub infer_allowed_values_max_distinct: Option<usize>,
+    /// Set `mapByHeader: true` on the generated specification (requires `header_line: true`; defaults to `false`).
+    pub map_by_header: bool,
+    /// Set `hasFooter: true` on the generated specification (defaults to `false`).
+    pub has_footer: bool,
 }
 
 impl Default for SpecInferOptions {
@@ -57,6 +69,11 @@ impl Default for SpecInferOptions {
             header_line: true,
             quoting: None,
             max_rows: None,
+            include_length_bounds: true,
+            default_nullable: false,
+            infer_allowed_values_max_distinct: None,
+            map_by_header: false,
+            has_footer: false,
         }
     }
 }
@@ -70,6 +87,18 @@ pub fn infer_spec_from_file(
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "max_rows must be >= 1",
+        ));
+    }
+    if options.infer_allowed_values_max_distinct == Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "infer_allowed_values_max_distinct must be >= 1",
+        ));
+    }
+    if options.map_by_header && !options.header_line {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "map_by_header requires header_line to be true",
         ));
     }
 
@@ -132,7 +161,7 @@ pub fn infer_spec_from_file(
         .enumerate()
         .map(|(idx, name)| {
             let col_stats = stats.get(idx).cloned().unwrap_or_default();
-            col_stats.into_validation_config(idx as i32, name)
+            col_stats.into_validation_config(idx as i32, name, options)
         })
         .collect();
 
@@ -144,6 +173,8 @@ pub fn infer_spec_from_file(
         validation_configs,
     );
     config.quoting = quoting;
+    config.map_by_header = options.map_by_header;
+    config.has_footer = options.has_footer;
     Ok(config)
 }
 
@@ -170,9 +201,9 @@ pub fn format_inferred_spec_json(
                 is_nullable: c.is_nullable,
                 min_length: c.min_length,
                 max_length: c.max_length,
-                allowed_values: c.allowed_values.as_deref(),
-                formats: c.formats.as_deref(),
-                error_message: c.error_message.as_deref(),
+                allowed_values: c.allowed_values.as_deref().filter(|v| !v.is_empty()),
+                formats: c.formats.as_deref().filter(|f| !f.is_empty()),
+                error_message: c.error_message.as_deref().filter(|m| !m.trim().is_empty()),
             })
             .collect(),
     };
@@ -388,7 +419,7 @@ fn scan_unquoted_records<R: Read>(
             stats.resize_with(fields.len(), ColumnStats::default);
         }
         for (idx, field) in fields.iter().enumerate() {
-            stats[idx].observe(field, &tv);
+            stats[idx].observe(field, &tv, options.infer_allowed_values_max_distinct);
         }
         data_rows_seen += 1;
     }
@@ -446,7 +477,7 @@ fn scan_quoted_records<R: Read>(
                     stats.resize_with(fields.len(), ColumnStats::default);
                 }
                 for (idx, field) in fields.iter().enumerate() {
-                    stats[idx].observe(field, &tv);
+                    stats[idx].observe(field, &tv, options.infer_allowed_values_max_distinct);
                 }
                 data_rows_seen += 1;
             }
@@ -535,6 +566,8 @@ struct ColumnStats {
     all_datetime: bool,
     date_matches: [usize; DATE_CANDIDATES.len()],
     datetime_matches: [usize; DATETIME_CANDIDATES.len()],
+    distinct_values: BTreeSet<String>,
+    distinct_overflow: bool,
 }
 
 impl Default for ColumnStats {
@@ -551,12 +584,14 @@ impl Default for ColumnStats {
             all_datetime: true,
             date_matches: [0; DATE_CANDIDATES.len()],
             datetime_matches: [0; DATETIME_CANDIDATES.len()],
+            distinct_values: BTreeSet::new(),
+            distinct_overflow: false,
         }
     }
 }
 
 impl ColumnStats {
-    fn observe(&mut self, field: &str, tv: &TypeValidator) {
+    fn observe(&mut self, field: &str, tv: &TypeValidator, allowed_values_limit: Option<usize>) {
         if field.is_empty() {
             self.saw_empty = true;
             return;
@@ -566,6 +601,16 @@ impl ColumnStats {
         let char_len = field.chars().count();
         self.min_len = Some(self.min_len.map_or(char_len, |m| m.min(char_len)));
         self.max_len = Some(self.max_len.map_or(char_len, |m| m.max(char_len)));
+
+        if let Some(limit) = allowed_values_limit
+            && !self.distinct_overflow
+        {
+            self.distinct_values.insert(field.to_string());
+            if self.distinct_values.len() > limit {
+                self.distinct_overflow = true;
+                self.distinct_values.clear();
+            }
+        }
 
         if self.all_bool && !tv.validate_bool(field) {
             self.all_bool = false;
@@ -604,7 +649,12 @@ impl ColumnStats {
         }
     }
 
-    fn into_validation_config(self, index: i32, name: String) -> ValidationConfig {
+    fn into_validation_config(
+        self,
+        index: i32,
+        name: String,
+        options: &SpecInferOptions,
+    ) -> ValidationConfig {
         let (kind, formats) = if self.non_empty_count == 0 {
             ("string".to_string(), None)
         } else if self.all_bool {
@@ -635,16 +685,37 @@ impl ColumnStats {
             ("string".to_string(), None)
         };
 
+        let is_nullable = self.saw_empty || options.default_nullable;
+        let (min_length, max_length) =
+            if self.non_empty_count == 0 || !options.include_length_bounds {
+                (None, None)
+            } else {
+                (
+                    self.min_len.map(|v| v as i32),
+                    self.max_len.map(|v| v as i32),
+                )
+            };
+
         let mut cfg = ValidationConfig::new(name.clone(), kind.clone())
             .with_index(index)
-            .with_nullable(self.saw_empty)
-            .with_min_length(self.min_len.map(|v| v as i32))
-            .with_max_length(self.max_len.map(|v| v as i32))
+            .with_nullable(is_nullable)
+            .with_min_length(min_length)
+            .with_max_length(max_length)
             .with_error_message(format!("{name} must be a valid {kind}."));
 
         if let Some(fmts) = formats {
             cfg = cfg.with_formats(fmts);
         }
+
+        if kind == "string"
+            && options.infer_allowed_values_max_distinct.is_some()
+            && self.non_empty_count > 0
+            && !self.distinct_overflow
+            && !self.distinct_values.is_empty()
+        {
+            cfg = cfg.with_allowed_values(self.distinct_values.into_iter().collect());
+        }
+
         cfg
     }
 }
@@ -911,5 +982,169 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
+
+        let zero_allowed = SpecInferOptions {
+            infer_allowed_values_max_distinct: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            infer_spec_from_file(&valid, &zero_allowed)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let map_no_header = SpecInferOptions {
+            header_line: false,
+            map_by_header: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            infer_spec_from_file(&valid, &map_no_header)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn infers_header_only_csv_with_defaults_and_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let header_only = write_sample(&dir, "header_only.csv", "Id|Status|Notes\n");
+
+        let default_cfg = infer_spec_from_file(&header_only, &SpecInferOptions::default()).unwrap();
+        assert_eq!(default_cfg.file_type, "header_only");
+        assert_eq!(default_cfg.delimiter, "|");
+        assert!(default_cfg.header_line);
+        assert!(!default_cfg.map_by_header);
+        assert!(!default_cfg.has_footer);
+        assert_eq!(default_cfg.validation_configs.len(), 3);
+        for col in &default_cfg.validation_configs {
+            assert_eq!(col.kind, "string");
+            assert!(!col.is_nullable);
+            assert!(col.min_length.is_none());
+            assert!(col.max_length.is_none());
+            assert!(col.allowed_values.is_none());
+        }
+
+        let custom_opts = SpecInferOptions {
+            default_nullable: true,
+            map_by_header: true,
+            has_footer: true,
+            ..Default::default()
+        };
+        let custom_cfg = infer_spec_from_file(&header_only, &custom_opts).unwrap();
+        assert!(custom_cfg.map_by_header);
+        assert!(custom_cfg.has_footer);
+        assert!(
+            custom_cfg
+                .validation_configs
+                .iter()
+                .all(|c| c.is_nullable && c.min_length.is_none() && c.max_length.is_none())
+        );
+
+        let json = format_inferred_spec_json(&custom_cfg, Some("./spec.schema.json")).unwrap();
+        let spec_dir = dir.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(spec_dir.join("HeaderOnly_Spec.json"), &json).unwrap();
+        let selector = SpecificationSelector::from_directory(&spec_dir);
+        assert!(selector.load_errors().is_empty());
+        let data = write_sample(&dir, "data.csv", "Status|Id|Notes\nOpen|1|\n");
+        let loaded = selector.get_file_config("header_only").unwrap();
+        let report = ValidatorService::new()
+            .validate_file_report(&data, loaded)
+            .unwrap();
+        assert_eq!(report.stats.unwrap().invalid_lines, 0);
+    }
+
+    #[test]
+    fn infers_with_no_length_bounds_default_nullable_and_allowed_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv = write_sample(
+            &dir,
+            "events.csv",
+            "Status,Detail,Code\n\
+             Open,first,10\n\
+             Closed,second,20\n\
+             Open,third,10\n\
+             Pending,fourth,30\n",
+        );
+
+        let opts = SpecInferOptions {
+            include_length_bounds: false,
+            default_nullable: true,
+            infer_allowed_values_max_distinct: Some(3),
+            map_by_header: true,
+            has_footer: true,
+            ..Default::default()
+        };
+        let cfg = infer_spec_from_file(&csv, &opts).unwrap();
+        assert!(cfg.map_by_header);
+        assert!(cfg.has_footer);
+
+        let status = &cfg.validation_configs[0];
+        assert_eq!(status.kind, "string");
+        assert!(status.is_nullable);
+        assert!(status.min_length.is_none());
+        assert!(status.max_length.is_none());
+        assert_eq!(
+            status.allowed_values.as_deref(),
+            Some(
+                &[
+                    "Closed".to_string(),
+                    "Open".to_string(),
+                    "Pending".to_string()
+                ][..]
+            )
+        );
+
+        // 4 distinct values exceeds limit of 3 -> omitted
+        let detail = &cfg.validation_configs[1];
+        assert_eq!(detail.kind, "string");
+        assert!(detail.allowed_values.is_none());
+
+        // Non-string column (int) -> allowed_values omitted even though <= 3 distinct
+        let code = &cfg.validation_configs[2];
+        assert_eq!(code.kind, "int");
+        assert!(code.allowed_values.is_none());
+        assert!(code.min_length.is_none());
+        assert!(code.max_length.is_none());
+    }
+
+    #[test]
+    fn format_inferred_spec_json_omits_empty_optional_fields_and_round_trips_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv = write_sample(&dir, "items.csv", "Id,Name\n1,Alpha\n2,Beta\n");
+        let mut cfg = infer_spec_from_file(&csv, &SpecInferOptions::default()).unwrap();
+
+        cfg.file_type = "items_edited".into();
+        cfg.map_by_header = true;
+        cfg.validation_configs[1].allowed_values = Some(Vec::new());
+        cfg.validation_configs[1].formats = Some(Vec::new());
+        cfg.validation_configs[1].error_message = Some("   ".into());
+
+        let json = format_inferred_spec_json(&cfg, Some("./spec.schema.json")).unwrap();
+        assert!(json.contains("\"$schema\": \"./spec.schema.json\""));
+        assert!(json.contains("    \"fileType\": \"items_edited\""));
+        assert!(!json.contains("hasFooter"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            parsed["validationConfigs"][1]
+                .get("allowedValues")
+                .is_none()
+        );
+        assert!(parsed["validationConfigs"][1].get("formats").is_none());
+        assert!(parsed["validationConfigs"][1].get("errorMessage").is_none());
+
+        let spec_dir = dir.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(spec_dir.join("ItemsEdited_Spec.json"), &json).unwrap();
+        let selector = SpecificationSelector::from_directory(&spec_dir);
+        assert!(selector.load_errors().is_empty());
+        let loaded = selector.get_file_config("items_edited").unwrap();
+        let report = ValidatorService::new()
+            .validate_file_report(&csv, loaded)
+            .unwrap();
+        assert_eq!(report.stats.unwrap().invalid_lines, 0);
     }
 }
