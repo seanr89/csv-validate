@@ -10,15 +10,17 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context as _, Result, bail};
 use csv_validate_core::{
     CURRENT_SCHEMA_VERSION, FileConfig, SPEC_DIR_ENV, SpecDescriptor, SpecInferOptions,
-    SpecListReport, SpecificationSelector, ValidationOptions, ValidationProgress, ValidationReport,
-    ValidatorService, format_inferred_spec_json, infer_spec_from_file,
+    SpecListReport, SpecificationSelector, TemplateEntry, ValidationOptions, ValidationProgress,
+    ValidationReport, ValidatorService, format_inferred_spec_json, infer_spec_from_file,
     resolve_specifications_directory,
 };
 
-/// Result of scanning a specifications directory, including non-fatal load diagnostics.
+/// Result of scanning a specifications directory, including all discovered templates
+/// (valid, empty, and invalid) and non-fatal load diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedSpecs {
     pub report: SpecListReport,
+    pub templates: Vec<TemplateEntry>,
     pub load_errors: Vec<String>,
 }
 
@@ -72,25 +74,18 @@ impl Engine {
         Ok(self.list_specs_with_diagnostics()?.report)
     }
 
-    /// Load and list all populated specifications along with any directory load errors.
+    /// Load and list all populated specifications along with all discovered template entries
+    /// (valid, empty, and invalid) and any directory load errors.
     pub fn list_specs_with_diagnostics(&self) -> Result<LoadedSpecs> {
         let selector = SpecificationSelector::from_directory(&self.spec_dir);
         let load_errors = selector.load_errors().to_vec();
+        let templates = selector.list_all_templates().to_vec();
         let mut specs: Vec<SpecDescriptor> = selector
             .get_available_file_types()
             .into_iter()
             .filter_map(|ft| selector.get_file_config(&ft))
             .map(|cfg| {
-                let mut columns = cfg.validation_configs.clone();
-                columns.sort_by_key(|c| c.index);
-                SpecDescriptor {
-                    file_type: cfg.file_type.clone(),
-                    delimiter: cfg.delimiter.clone(),
-                    header_line: cfg.header_line,
-                    quoting: cfg.quoting,
-                    map_by_header: cfg.map_by_header,
-                    columns,
-                }
+                SpecDescriptor::from_file_config(cfg, selector.source_path_for(&cfg.file_type))
             })
             .collect();
 
@@ -107,6 +102,7 @@ impl Engine {
                 spec_directory: Some(self.spec_dir.display().to_string()),
                 specs,
             },
+            templates,
             load_errors,
         })
     }
@@ -119,6 +115,25 @@ impl Engine {
         };
         format_inferred_spec_json(cfg, Some("./spec.schema.json"))
             .context("Unable to serialize specification to JSON")
+    }
+
+    /// Format a discovered template's JSON representation, falling back to raw file content
+    /// for invalid templates.
+    pub fn format_template_json(&self, template: &TemplateEntry) -> Result<String> {
+        if let Some(desc) = &template.descriptor {
+            let selector = SpecificationSelector::from_directory(&self.spec_dir);
+            if let Some(cfg) = selector.get_file_config(&desc.file_type) {
+                return format_inferred_spec_json(cfg, Some("./spec.schema.json"))
+                    .context("Unable to serialize specification to JSON");
+            }
+        }
+        if let Some(raw) = &template.raw_content {
+            return Ok(raw.clone());
+        }
+        bail!(
+            "No JSON content available for template '{}'.",
+            template.display_name
+        )
     }
 
     /// Infer a starter specification from a sample delimited file and format its JSON.
@@ -310,6 +325,11 @@ mod tests {
     #[test]
     fn list_specs_with_diagnostics_surfaces_broken_specs() {
         let specs = create_temp_specs_dir();
+        fs::write(
+            specs.path().join("Empty_Spec.json"),
+            r#"{"fileType":"empty","delimiter":",","headerLine":false,"validationConfigs":[]}"#,
+        )
+        .unwrap();
         fs::write(specs.path().join("Broken_Spec.json"), "{ bad json").unwrap();
 
         let engine = Engine::from_spec_dir(specs.path()).unwrap();
@@ -317,6 +337,33 @@ mod tests {
         assert_eq!(loaded.report.specs.len(), 1);
         assert_eq!(loaded.load_errors.len(), 1);
         assert!(loaded.load_errors[0].contains("Broken_Spec.json"));
+        assert_eq!(loaded.templates.len(), 3);
+
+        let broken = loaded
+            .templates
+            .iter()
+            .find(|t| t.source_file == "Broken_Spec.json")
+            .unwrap();
+        assert_eq!(broken.status, csv_validate_core::TemplateStatus::Invalid);
+        assert_eq!(engine.format_template_json(broken).unwrap(), "{ bad json");
+
+        let valid = loaded.templates.iter().find(|t| t.id == "account").unwrap();
+        assert_eq!(valid.status, csv_validate_core::TemplateStatus::Valid);
+        assert!(
+            engine
+                .format_template_json(valid)
+                .unwrap()
+                .contains("\"fileType\": \"account\"")
+        );
+
+        let empty = loaded.templates.iter().find(|t| t.id == "empty").unwrap();
+        assert_eq!(empty.status, csv_validate_core::TemplateStatus::Empty);
+        assert!(
+            engine
+                .format_template_json(empty)
+                .unwrap()
+                .contains("\"fileType\": \"empty\"")
+        );
     }
 
     #[test]

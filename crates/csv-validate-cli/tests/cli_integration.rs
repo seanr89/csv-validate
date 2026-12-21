@@ -580,3 +580,83 @@ fn init_spec_missing_file_returns_exit_two_and_help_exits_zero() {
     assert_eq!(out_help.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out_help.stdout).contains("init-spec"));
 }
+
+#[test]
+fn show_spec_and_list_specs_all_work_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(
+        spec_dir.join("Account_Spec.json"),
+        r#"{
+            "fileType": "account",
+            "delimiter": "|",
+            "headerLine": true,
+            "hasFooter": true,
+            "validationConfigs": [
+                {"name": "AccountId", "type": "string", "index": 0, "isNullable": false}
+            ]
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        spec_dir.join("Empty_Spec.json"),
+        r#"{"fileType":"empty","delimiter":",","headerLine":false,"validationConfigs":[]}"#,
+    )
+    .unwrap();
+    fs::write(spec_dir.join("Broken_Spec.json"), "{ invalid").unwrap();
+
+    // show-spec text
+    let show_text = Command::new(bin())
+        .arg("show-spec")
+        .arg("account")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(show_text.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&show_text.stdout);
+    assert!(stdout.contains("Template:    account"));
+    assert!(stdout.contains("Has Footer:  true"));
+    assert!(stdout.contains("AccountId"));
+
+    // show-spec json on broken file
+    let show_broken = Command::new(bin())
+        .arg("show-spec")
+        .arg("Broken_Spec.json")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .arg("--format")
+        .arg("json")
+        .output()
+        .unwrap();
+    assert_eq!(show_broken.status.code(), Some(0));
+    let broken_json: Value = serde_json::from_slice(&show_broken.stdout).unwrap();
+    assert_eq!(broken_json["status"], "invalid");
+
+    // --list-specs --all --format text
+    let list_text = Command::new(bin())
+        .arg("--list-specs")
+        .arg("--all")
+        .arg("--format")
+        .arg("text")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(list_text.status.code(), Some(0));
+    let list_stdout = String::from_utf8_lossy(&list_text.stdout);
+    assert!(list_stdout.contains("3 total (1 valid, 1 empty, 1 invalid)"));
+
+    // --list-specs --all JSON
+    let list_all_json = Command::new(bin())
+        .arg("--list-specs")
+        .arg("--all")
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(list_all_json.status.code(), Some(0));
+    let all_val: Value = serde_json::from_slice(&list_all_json.stdout).unwrap();
+    assert_eq!(all_val["templates"].as_array().unwrap().len(), 3);
+}

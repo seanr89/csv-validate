@@ -18,7 +18,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 
-use csv_validate_core::{FileConfig, SpecInferOptions};
+use csv_validate_core::{FileConfig, SpecInferOptions, TemplateEntry};
 use csv_validate_gui::engine::{Engine, LoadedSpecs};
 use csv_validate_gui::history::{HistoryFilter, RunHistoryStore};
 use csv_validate_gui::inspector::{self, ErrorFilter, ErrorRow};
@@ -112,6 +112,20 @@ pub enum ValidateTab {
 pub enum SpecDetailTab {
     Columns,
     Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpecViewMode {
+    Overview,
+    Detail,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TemplateStatusFilter {
+    All,
+    Valid,
+    Empty,
+    Invalid,
 }
 
 pub struct SelectedFile {
@@ -208,6 +222,8 @@ impl Inspector {
 
 /// State for the Specifications browser & JSON inspector.
 pub struct SpecBrowserState {
+    pub view_mode: SpecViewMode,
+    pub status_filter: TemplateStatusFilter,
     pub query: String,
     pub column_query: String,
     pub selected: Option<String>,
@@ -220,6 +236,8 @@ pub struct SpecBrowserState {
 impl Default for SpecBrowserState {
     fn default() -> Self {
         Self {
+            view_mode: SpecViewMode::Overview,
+            status_filter: TemplateStatusFilter::All,
             query: String::new(),
             column_query: String::new(),
             selected: None,
@@ -274,6 +292,7 @@ pub struct ClientApp {
     pub history: RunHistoryStore,
     pub engine: Result<Engine, String>,
     pub specs: Vec<SpecDescriptor>,
+    pub templates: Vec<TemplateEntry>,
     pub spec_load_errors: Vec<String>,
     pub specs_state: SpecsState,
     pub selected_spec: Option<String>,
@@ -326,6 +345,7 @@ impl ClientApp {
             history,
             engine,
             specs: Vec::new(),
+            templates: Vec::new(),
             spec_load_errors: Vec::new(),
             specs_state: SpecsState::Loading,
             selected_spec: None,
@@ -503,6 +523,7 @@ impl ClientApp {
             match msg {
                 Msg::Specs(Ok(loaded)) => {
                     self.specs = loaded.report.specs;
+                    self.templates = loaded.templates;
                     self.spec_load_errors = loaded.load_errors;
                     self.specs_state = SpecsState::Ready;
                     self.spec_browser.cached_json_for = None;
@@ -516,20 +537,19 @@ impl ClientApp {
                         self.auto_select_spec();
                     }
 
-                    let browser_valid = self
-                        .spec_browser
-                        .selected
-                        .as_ref()
-                        .is_some_and(|s| self.specs.iter().any(|d| &d.file_type == s));
+                    let browser_valid = self.spec_browser.selected.as_ref().is_some_and(|s| {
+                        self.templates.iter().any(|t| t.id.eq_ignore_ascii_case(s))
+                    });
                     if !browser_valid {
                         self.spec_browser.selected = self
                             .selected_spec
                             .clone()
-                            .or_else(|| self.specs.first().map(|s| s.file_type.clone()));
+                            .or_else(|| self.templates.first().map(|t| t.id.clone()));
                     }
                 }
                 Msg::Specs(Err(err)) => {
                     self.specs.clear();
+                    self.templates.clear();
                     self.spec_load_errors.clear();
                     self.specs_state = SpecsState::Failed(err);
                 }
