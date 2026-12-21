@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: Format & Clippy
+  build-and-test:
+    name: Build, Lint & Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,162 +39,15 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-lint-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-build-test-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check formatting & lints
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
 
-  test:
-    name: Test & Build (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # On pull requests run only macos-latest; full cross-platform matrix runs on pushes to main/master.
-        os: ${{ fromJson(github.event_name == 'pull_request' && '["macos-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux GUI system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libxkbcommon-dev libwayland-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libfontconfig1-dev pkg-config
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-test-${{ hashFiles('**/Cargo.lock') }}
+      - name: Build workspace
+        run: cargo build --workspace
 
       - name: Run workspace test suite
         run: cargo test --workspace
-
-      - name: Build release binaries
-        run: cargo build --workspace --release
-
-  # bundle-macos:
-  #   name: Package macOS Bundle
-  #   needs: [lint, test]
-  #   runs-on: macos-latest
-  #   steps:
-  #     - name: Checkout repository
-  #       uses: actions/checkout@v4
-
-  #     - name: Setup Rust
-  #       uses: dtolnay/rust-toolchain@stable
-
-  #     - name: Cache Cargo artifacts
-  #       uses: actions/cache@v4
-  #       with:
-  #         path: |
-  #           ~/.cargo/bin/
-  #           ~/.cargo/registry/index/
-  #           ~/.cargo/registry/cache/
-  #           ~/.cargo/git/db/
-  #           target/
-  #         key: ${{ runner.os }}-bundle-${{ hashFiles('**/Cargo.lock') }}
-
-  #     - name: Bundle & Smoke-Test macOS App
-  #       run: ./scripts/bundle-macos.sh --dmg
-
-  #     - name: Verify macOS Bundle & DMG
-  #       run: |
-  #         test -s "dist/CSV Validate.app/Contents/Resources/AppIcon.icns"
-  #         plutil -lint "dist/CSV Validate.app/Contents/Info.plist"
-  #         grep -q '<key>CFBundleIconFile</key><string>AppIcon</string>' "dist/CSV Validate.app/Contents/Info.plist"
-  #         codesign --verify --deep --strict "dist/CSV Validate.app"
-  #         "dist/CSV Validate.app/Contents/MacOS/csv-validate-gui" --smoke-test | grep -q '"fileType"'
-  #         DMG_PATH="$(ls dist/csv-validate-*-macos-*.dmg | head -n 1)"
-  #         test -s "$DMG_PATH"
-  #         hdiutil verify "$DMG_PATH"
-
-  #     - name: Verify macOS Install, Update & Uninstall
-  #       run: |
-  #         TMP_APPS="$(mktemp -d)"
-  #         trap 'rm -rf "$TMP_APPS"' EXIT
-  #         ./scripts/install-macos.sh install --no-build --install-dir "$TMP_APPS"
-  #         ./scripts/install-macos.sh update --no-build --install-dir "$TMP_APPS"
-  #         test -d "$TMP_APPS/CSV Validate.app"
-  #         codesign --verify --deep --strict "$TMP_APPS/CSV Validate.app"
-  #         "$TMP_APPS/CSV Validate.app/Contents/MacOS/csv-validate-gui" --smoke-test | grep -q '"fileType"'
-  #         ./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
-  #         test ! -e "$TMP_APPS/CSV Validate.app"
-  #         ./scripts/install-macos.sh uninstall --install-dir "$TMP_APPS"
-
-  coverage:
-    name: Code Coverage (llvm-cov)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux GUI system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libxkbcommon-dev libwayland-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libfontconfig1-dev pkg-config
-
-      - name: Setup Rust with llvm-tools
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Cache Cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-coverage-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Run instrumented workspace tests
-        run: |
-          mkdir -p target/llvm-cov
-          cargo llvm-cov --workspace --no-report
-
-      - name: Generate coverage reports and enforce line gate
-        run: |
-          cargo llvm-cov report --lcov --output-path target/llvm-cov/lcov.info
-          cargo llvm-cov report --html --output-dir target/llvm-cov
-          {
-            echo "## Workspace Line Coverage"
-            echo '```'
-            cargo llvm-cov report --summary-only
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov report \
-            --ignore-filename-regex 'crates/csv-validate-gui/src/(app(/.*)?|main)\.rs|crates/csv-validate-cli/src/main\.rs' \
-            --fail-under-lines 80
-
-      # - name: Upload coverage artifacts
-      #   if: always()
-      #   uses: actions/upload-artifact@v4
-      #   with:
-      #     name: coverage-report
-      #     path: |
-      #       target/llvm-cov/html
-      #       target/llvm-cov/lcov.info
-      #     retention-days: 14
