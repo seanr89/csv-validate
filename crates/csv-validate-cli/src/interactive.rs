@@ -85,7 +85,28 @@ impl InteractiveApp {
             return Ok(());
         }
 
-        let file_type = prompter.select("Select file type", &available_types)?;
+        let choice_entries: Vec<(String, String)> = available_types
+            .iter()
+            .map(|ft| {
+                let label = self
+                    .selector
+                    .get_file_config(ft)
+                    .map(format_spec_choice_label)
+                    .unwrap_or_else(|| ft.clone());
+                (label, ft.clone())
+            })
+            .collect();
+        let choices: Vec<String> = choice_entries
+            .iter()
+            .map(|(label, _)| label.clone())
+            .collect();
+
+        let selected = prompter.select("Select file type", &choices)?;
+        let file_type = choice_entries
+            .iter()
+            .find(|(label, ft)| label == &selected || ft.eq_ignore_ascii_case(&selected))
+            .map(|(_, ft)| ft.clone())
+            .unwrap_or(selected);
         let Some(file_config) = self.selector.get_file_config(&file_type) else {
             return Ok(());
         };
@@ -183,6 +204,29 @@ impl InteractiveApp {
     }
 }
 
+fn format_spec_choice_label(cfg: &csv_validate_core::FileConfig) -> String {
+    let delim = crate::show_spec::format_delimiter_label(&cfg.delimiter);
+    let mut parts = vec![
+        delim,
+        format!("{} cols", cfg.validation_configs.len()),
+        if cfg.header_line {
+            "header".to_string()
+        } else {
+            "no-header".to_string()
+        },
+    ];
+    if cfg.has_footer {
+        parts.push("footer".to_string());
+    }
+    if cfg.quoting {
+        parts.push("quoting".to_string());
+    }
+    if cfg.map_by_header {
+        parts.push("map-by-header".to_string());
+    }
+    format!("{} ({})", cfg.file_type, parts.join(" · "))
+}
+
 fn find_matching_csv_files(input_dir: &Path, file_type: &str) -> Vec<PathBuf> {
     let expected = format!("{file_type}.csv");
     let Ok(entries) = fs::read_dir(input_dir) else {
@@ -228,7 +272,8 @@ mod tests {
                 .pop_front()
                 .expect("scripted select choice available");
             assert!(
-                choices.contains(&next),
+                choices.contains(&next)
+                    || choices.iter().any(|c| c.starts_with(&format!("{next} ("))),
                 "scripted choice '{next}' not in {choices:?}"
             );
             Ok(next)
@@ -326,5 +371,22 @@ mod tests {
         let json_written = fs::read_to_string(outbox.join("account.json")).unwrap();
         let parsed: Vec<LineResult> = serde_json::from_str(&json_written).unwrap();
         assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn format_spec_choice_label_includes_metadata_flags() {
+        let mut cfg = csv_validate_core::FileConfig::new(
+            "orders",
+            "\t",
+            true,
+            vec![csv_validate_core::ValidationConfig::new("Id", "int")],
+        );
+        cfg.has_footer = true;
+        cfg.quoting = true;
+        cfg.map_by_header = true;
+        assert_eq!(
+            format_spec_choice_label(&cfg),
+            "orders (TAB · 1 cols · header · footer · quoting · map-by-header)"
+        );
     }
 }

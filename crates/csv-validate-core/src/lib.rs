@@ -19,8 +19,9 @@ pub use header_validator::{
 };
 pub use models::{
     CURRENT_SCHEMA_VERSION, ColumnSpec, FileConfig, LineResult, RecordResult, ReportStats,
-    SUPPORTED_SCHEMA_VERSION, SpecDescriptor, SpecListReport, Summary, ValidationConfig,
-    ValidationOptions, ValidationProgress, ValidationReport,
+    SUPPORTED_SCHEMA_VERSION, SpecDescriptor, SpecListReport, Summary, TemplateEntry,
+    TemplateStatus, TemplateSummary, ValidationConfig, ValidationOptions, ValidationProgress,
+    ValidationReport,
 };
 pub use rules::{
     AllowedValuesFieldRule, FieldRule, FieldRuleResult, LengthFieldRule, RequiredFieldRule,

@@ -6,6 +6,7 @@ use csv_validate_cli::headless::{CliArgs, CliSubcommand, HeadlessOptions, Headle
 use csv_validate_cli::init_spec::run_init_spec;
 use csv_validate_cli::interactive::{InteractiveApp, TerminalPrompter};
 use csv_validate_cli::settings::load_run_settings;
+use csv_validate_cli::show_spec::run_show_spec;
 use csv_validate_core::{
     FileWriter, SpecificationSelector, ValidatorService, resolve_specifications_directory,
 };
@@ -13,7 +14,10 @@ use csv_validate_core::{
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    if args.first().map(String::as_str) == Some("init-spec") {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("init-spec" | "show-spec")
+    ) {
         match CliArgs::try_parse() {
             Ok(CliArgs {
                 command: Some(CliSubcommand::InitSpec(init_args)),
@@ -24,6 +28,17 @@ fn main() {
                 let mut out_lock = stdout.lock();
                 let mut err_lock = stderr.lock();
                 let exit_code = run_init_spec(&init_args, &mut out_lock, &mut err_lock);
+                std::process::exit(exit_code);
+            }
+            Ok(CliArgs {
+                command: Some(CliSubcommand::ShowSpec(show_args)),
+                ..
+            }) => {
+                let stdout = io::stdout();
+                let stderr = io::stderr();
+                let mut out_lock = stdout.lock();
+                let mut err_lock = stderr.lock();
+                let exit_code = run_show_spec(&show_args, &mut out_lock, &mut err_lock);
                 std::process::exit(exit_code);
             }
             Ok(_) => {

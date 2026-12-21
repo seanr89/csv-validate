@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use csv_validate_core::{
-    CURRENT_SCHEMA_VERSION, SpecDescriptor, SpecListReport, SpecificationSelector,
-    ValidationOptions, ValidationReport, ValidatorService,
+    CURRENT_SCHEMA_VERSION, SpecDescriptor, SpecListReport, SpecificationSelector, TemplateEntry,
+    TemplateStatus, ValidationOptions, ValidationReport, ValidatorService,
 };
 use serde::Serialize;
+
+use crate::show_spec::format_templates_table;
 
 /// Exit code when all validated lines are valid (or `--list-specs` / `--help-headless` succeeds).
 pub const EXIT_VALID: i32 = 0;
@@ -19,7 +21,8 @@ pub const EXIT_ERROR: i32 = 2;
 /// Usage string for headless CLI invocations.
 pub const USAGE: &str = "\
 Headless usage:
-  csv-validate --list-specs [--spec-dir <dir>] [--output <path>]
+  csv-validate --list-specs [--all] [--format json|text] [--spec-dir <dir>] [--output <path>]
+  csv-validate show-spec <fileType> [--spec-dir <dir>] [--format text|json] [--output <path>]
   csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
   csv-validate init-spec --file <sample.csv> [--file-type <name>] [--delimiter <str>] [--no-header] [--quoting] [--max-rows <N>] [--output <path>]
 
@@ -30,6 +33,8 @@ Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runti
 pub enum CliSubcommand {
     /// Infer a starter *_Spec.json file from a sample CSV/delimited file.
     InitSpec(crate::init_spec::InitSpecArgs),
+    /// Display the full configuration and rules for a single specification template.
+    ShowSpec(crate::show_spec::ShowSpecArgs),
 }
 
 /// Declarative CLI metadata used for `--help` and `--version` output.
@@ -43,6 +48,14 @@ pub struct CliArgs {
     /// Emit the list of available specifications (with column definitions) as JSON.
     #[arg(long)]
     pub list_specs: bool,
+
+    /// Include empty (0-column) and invalid specification templates when listing specs.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Output format for `--list-specs`: 'json' (default) or 'text'.
+    #[arg(long, value_name = "format")]
+    pub format: Option<String>,
 
     /// Specification fileType to validate against (e.g. account, transactions).
     #[arg(long, value_name = "fileType")]
@@ -108,6 +121,8 @@ pub struct HeadlessOptions {
     pub max_errors: Option<usize>,
     pub quoting: bool,
     pub map_by_header: bool,
+    pub include_all: bool,
+    pub format: Option<String>,
     pub error: Option<String>,
 }
 
@@ -122,6 +137,8 @@ impl Default for HeadlessOptions {
             max_errors: None,
             quoting: false,
             map_by_header: false,
+            include_all: false,
+            format: None,
             error: None,
         }
     }
@@ -182,6 +199,19 @@ impl HeadlessOptions {
                 }
                 "--quoting" => options.quoting = true,
                 "--map-by-header" => options.map_by_header = true,
+                "--all" => options.include_all = true,
+                "--format" => {
+                    if let Some(raw) = read_value(&args, &mut i, "--format", &mut options.error) {
+                        let norm = raw.trim().to_ascii_lowercase();
+                        if norm == "json" || norm == "text" {
+                            options.format = Some(norm);
+                        } else if options.error.is_none() {
+                            options.error = Some(format!(
+                                "Invalid value '{raw}' for '--format': expected 'json' or 'text'."
+                            ));
+                        }
+                    }
+                }
                 _ => {}
             }
             i += 1;
@@ -215,6 +245,8 @@ impl HeadlessOptions {
             || options.max_errors.is_some()
             || options.quoting
             || options.map_by_header
+            || options.include_all
+            || options.format.is_some()
         {
             options.command = HeadlessCommand::Help;
             if options.error.is_none() {
@@ -299,22 +331,42 @@ impl<'a> HeadlessRunner<'a> {
     }
 
     fn list_specs(&mut self, options: &HeadlessOptions) -> i32 {
+        let format = options.format.as_deref().unwrap_or("json");
+        if format == "text" {
+            let templates: Vec<TemplateEntry> = self
+                .selector
+                .list_all_templates()
+                .iter()
+                .filter(|t| options.include_all || t.status == TemplateStatus::Valid)
+                .cloned()
+                .collect();
+            let table = format_templates_table(&templates, self.spec_directory.as_deref());
+            return self.emit_text(options, &table, EXIT_VALID);
+        }
+
+        if options.include_all {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct AllTemplatesReport {
+                schema_version: u32,
+                spec_directory: Option<String>,
+                templates: Vec<TemplateEntry>,
+            }
+            let report = AllTemplatesReport {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                spec_directory: self.spec_directory.clone(),
+                templates: self.selector.list_all_templates().to_vec(),
+            };
+            return self.emit_payload(options, &report, None, EXIT_VALID);
+        }
+
         let mut specs: Vec<SpecDescriptor> = self
             .selector
             .get_available_file_types()
             .into_iter()
             .filter_map(|ft| self.selector.get_file_config(&ft))
             .map(|cfg| {
-                let mut columns = cfg.validation_configs.clone();
-                columns.sort_by_key(|c| c.index);
-                SpecDescriptor {
-                    file_type: cfg.file_type.clone(),
-                    delimiter: cfg.delimiter.clone(),
-                    header_line: cfg.header_line,
-                    quoting: cfg.quoting,
-                    map_by_header: cfg.map_by_header,
-                    columns,
-                }
+                SpecDescriptor::from_file_config(cfg, self.selector.source_path_for(&cfg.file_type))
             })
             .collect();
 
@@ -331,6 +383,32 @@ impl<'a> HeadlessRunner<'a> {
             specs,
         };
         self.emit_payload(options, &report, None, EXIT_VALID)
+    }
+
+    fn emit_text(&mut self, options: &HeadlessOptions, text: &str, exit_code: i32) -> i32 {
+        if let Some(out_path) = options
+            .output_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+        {
+            let full = std::path::absolute(Path::new(out_path))
+                .unwrap_or_else(|_| PathBuf::from(out_path));
+            if let Some(parent) = full.parent()
+                && !parent.as_os_str().is_empty()
+                && let Err(err) = fs::create_dir_all(parent)
+            {
+                let _ = writeln!(self.diagnostics, "Error writing output file: {err}");
+                return EXIT_ERROR;
+            }
+            if let Err(err) = fs::write(&full, text) {
+                let _ = writeln!(self.diagnostics, "Error writing output file: {err}");
+                return EXIT_ERROR;
+            }
+        } else {
+            let _ = write!(self.output, "{text}");
+            let _ = self.output.flush();
+        }
+        exit_code
     }
 
     fn validate(&mut self, options: &HeadlessOptions) -> i32 {
@@ -782,5 +860,107 @@ mod tests {
         let diag_text = String::from_utf8(diag_err).unwrap();
         assert!(diag_text.contains("Error:"));
         assert!(diag_text.contains("Headless usage:"));
+    }
+
+    #[test]
+    fn runner_list_specs_supports_all_and_text_format_and_rejects_bad_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let spec_dir = temp.path().join("specs");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(
+            spec_dir.join("Valid_Spec.json"),
+            r#"{"fileType":"valid_t","delimiter":"|","headerLine":true,"hasFooter":true,"validationConfigs":[{"name":"Id","type":"int","index":0}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            spec_dir.join("Empty_Spec.json"),
+            r#"{"fileType":"empty_t","delimiter":",","headerLine":false,"validationConfigs":[]}"#,
+        )
+        .unwrap();
+        fs::write(spec_dir.join("Broken_Spec.json"), "{ bad").unwrap();
+
+        let selector = SpecificationSelector::from_directory(&spec_dir);
+
+        // Default JSON keeps SpecListReport schemaVersion=1 and populates new metadata
+        let mut out_default = Vec::new();
+        let mut diag_default = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector.clone(),
+            &mut out_default,
+            &mut diag_default,
+            Some(spec_dir.display().to_string()),
+        );
+        assert_eq!(
+            runner.run(&HeadlessOptions::parse(["--list-specs"])),
+            EXIT_VALID
+        );
+        let default_json: serde_json::Value = serde_json::from_slice(&out_default).unwrap();
+        assert_eq!(default_json["schemaVersion"], CURRENT_SCHEMA_VERSION);
+        assert_eq!(default_json["specs"].as_array().unwrap().len(), 1);
+        assert_eq!(default_json["specs"][0]["hasFooter"], true);
+        assert_eq!(default_json["specs"][0]["sourceFile"], "Valid_Spec.json");
+
+        // --list-specs --all --format json returns all 3 templates
+        let mut out_all_json = Vec::new();
+        let mut diag_all_json = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector.clone(),
+            &mut out_all_json,
+            &mut diag_all_json,
+            Some(spec_dir.display().to_string()),
+        );
+        assert_eq!(
+            runner.run(&HeadlessOptions::parse(["--list-specs", "--all"])),
+            EXIT_VALID
+        );
+        let all_json: serde_json::Value = serde_json::from_slice(&out_all_json).unwrap();
+        assert_eq!(all_json["schemaVersion"], CURRENT_SCHEMA_VERSION);
+        assert_eq!(all_json["templates"].as_array().unwrap().len(), 3);
+
+        // --list-specs --all --format text renders table
+        let mut out_text = Vec::new();
+        let mut diag_text = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector.clone(),
+            &mut out_text,
+            &mut diag_text,
+            Some(spec_dir.display().to_string()),
+        );
+        assert_eq!(
+            runner.run(&HeadlessOptions::parse([
+                "--list-specs",
+                "--all",
+                "--format",
+                "text",
+            ])),
+            EXIT_VALID
+        );
+        let text = String::from_utf8(out_text).unwrap();
+        assert!(text.contains("Templates: 3 total (1 valid, 1 empty, 1 invalid)"));
+        assert!(text.contains("valid_t"));
+        assert!(text.contains("empty_t"));
+        assert!(text.contains("Broken_Spec"));
+
+        // Invalid --format rejected
+        let mut out_bad = Vec::new();
+        let mut diag_bad = Vec::new();
+        let mut runner = HeadlessRunner::new(
+            ValidatorService::new(),
+            selector,
+            &mut out_bad,
+            &mut diag_bad,
+            None,
+        );
+        assert_eq!(
+            runner.run(&HeadlessOptions::parse([
+                "--list-specs",
+                "--format",
+                "yaml"
+            ])),
+            EXIT_ERROR
+        );
     }
 }

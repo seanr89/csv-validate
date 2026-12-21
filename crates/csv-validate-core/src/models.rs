@@ -472,11 +472,157 @@ pub struct SpecDescriptor {
     #[serde(default)]
     pub header_line: bool,
     #[serde(default)]
+    pub has_footer: bool,
+    #[serde(default)]
     pub quoting: bool,
     #[serde(default)]
     pub map_by_header: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
     #[serde(default)]
     pub columns: Vec<ColumnSpec>,
+}
+
+impl SpecDescriptor {
+    /// Builds a [`SpecDescriptor`] from a loaded [`FileConfig`] and optional source file path,
+    /// sorting columns by `index`.
+    pub fn from_file_config(cfg: &FileConfig, source_path: Option<&std::path::Path>) -> Self {
+        let mut columns = cfg.validation_configs.clone();
+        columns.sort_by_key(|c| c.index);
+        let source_file = source_path.and_then(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+        });
+        let source_path = source_path.map(|p| p.display().to_string());
+        Self {
+            file_type: cfg.file_type.clone(),
+            delimiter: cfg.delimiter.clone(),
+            header_line: cfg.header_line,
+            has_footer: cfg.has_footer,
+            quoting: cfg.quoting,
+            map_by_header: cfg.map_by_header,
+            source_file,
+            source_path,
+            columns,
+        }
+    }
+}
+
+/// Load and completeness status for a discovered specification template file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateStatus {
+    /// Parsed cleanly, passed load-time validation, and defines at least one column.
+    Valid,
+    /// Parsed cleanly and passed load-time validation, but defines zero columns.
+    Empty,
+    /// Failed to read, parse, validate, or collided on duplicate `fileType`.
+    Invalid,
+}
+
+impl fmt::Display for TemplateStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Valid => f.write_str("valid"),
+            Self::Empty => f.write_str("empty"),
+            Self::Invalid => f.write_str("invalid"),
+        }
+    }
+}
+
+/// Aggregate rule and type statistics for a specification template's columns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateSummary {
+    pub column_count: usize,
+    pub required_count: usize,
+    pub nullable_count: usize,
+    pub length_constrained_count: usize,
+    pub enum_constrained_count: usize,
+    pub format_constrained_count: usize,
+    pub custom_error_message_count: usize,
+    pub types_breakdown: IndexMap<String, usize>,
+}
+
+impl TemplateSummary {
+    /// Computes column, nullability, constraint, and type-distribution counts from `columns`.
+    pub fn from_columns(columns: &[ValidationConfig]) -> Self {
+        let mut required_count = 0usize;
+        let mut nullable_count = 0usize;
+        let mut length_constrained_count = 0usize;
+        let mut enum_constrained_count = 0usize;
+        let mut format_constrained_count = 0usize;
+        let mut custom_error_message_count = 0usize;
+        let mut raw_types: IndexMap<String, usize> = IndexMap::new();
+
+        for col in columns {
+            if col.is_nullable {
+                nullable_count += 1;
+            } else {
+                required_count += 1;
+            }
+            if col.min_length.is_some() || col.max_length.is_some() {
+                length_constrained_count += 1;
+            }
+            if col.allowed_values.as_ref().is_some_and(|v| !v.is_empty()) {
+                enum_constrained_count += 1;
+            }
+            if col.formats.as_ref().is_some_and(|f| !f.is_empty()) {
+                format_constrained_count += 1;
+            }
+            if col
+                .error_message
+                .as_ref()
+                .is_some_and(|m| !m.trim().is_empty())
+            {
+                custom_error_message_count += 1;
+            }
+            let kind_key = col.kind.trim().to_ascii_lowercase();
+            *raw_types.entry(kind_key).or_insert(0) += 1;
+        }
+
+        let mut sorted_types: Vec<(String, usize)> = raw_types.into_iter().collect();
+        sorted_types.sort_by_key(|(name, count)| (Reverse(*count), name.clone()));
+        let types_breakdown: IndexMap<String, usize> = sorted_types.into_iter().collect();
+
+        Self {
+            column_count: columns.len(),
+            required_count,
+            nullable_count,
+            length_constrained_count,
+            enum_constrained_count,
+            format_constrained_count,
+            custom_error_message_count,
+            types_breakdown,
+        }
+    }
+
+    /// Total number of columns carrying length, enum, or format constraints.
+    pub fn total_constrained_rules(&self) -> usize {
+        self.length_constrained_count + self.enum_constrained_count + self.format_constrained_count
+    }
+}
+
+/// Complete record for any discovered `*.json` template file (valid, empty, or invalid).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateEntry {
+    pub id: String,
+    pub display_name: String,
+    pub status: TemplateStatus,
+    pub source_file: String,
+    pub source_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<SpecDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<TemplateSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_content: Option<String>,
 }
 
 #[cfg(test)]
@@ -672,5 +818,85 @@ mod tests {
         report.stats = Some(header_only);
         report.duration_ms = 0;
         assert_eq!(report.throughput(), None);
+    }
+
+    #[test]
+    fn spec_descriptor_and_template_summary_capture_full_metadata() {
+        let mut cfg = FileConfig::new(
+            "orders",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Status", "String")
+                    .with_index(2)
+                    .with_nullable(false)
+                    .with_allowed_values(vec!["OPEN".into(), "CLOSED".into()]),
+                ValidationConfig::new("OrderId", "int")
+                    .with_index(0)
+                    .with_nullable(false)
+                    .with_min_length(Some(1))
+                    .with_max_length(Some(10))
+                    .with_error_message("Must be integer"),
+                ValidationConfig::new("OrderDate", "Date")
+                    .with_index(1)
+                    .with_nullable(true)
+                    .with_formats(vec!["yyyy-MM-dd".into()]),
+                ValidationConfig::new("Notes", "string")
+                    .with_index(3)
+                    .with_nullable(true)
+                    .with_max_length(Some(100))
+                    .with_error_message("   "),
+            ],
+        );
+        cfg.has_footer = true;
+        cfg.quoting = true;
+        cfg.map_by_header = true;
+
+        let path = std::path::Path::new("/tmp/specs/Orders_Spec.json");
+        let desc = SpecDescriptor::from_file_config(&cfg, Some(path));
+        assert!(desc.has_footer);
+        assert!(desc.quoting);
+        assert!(desc.map_by_header);
+        assert_eq!(desc.source_file.as_deref(), Some("Orders_Spec.json"));
+        assert_eq!(
+            desc.source_path.as_deref(),
+            Some("/tmp/specs/Orders_Spec.json")
+        );
+        assert_eq!(
+            desc.columns.iter().map(|c| c.index).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+
+        let summary = TemplateSummary::from_columns(&desc.columns);
+        assert_eq!(summary.column_count, 4);
+        assert_eq!(summary.required_count, 2);
+        assert_eq!(summary.nullable_count, 2);
+        assert_eq!(summary.length_constrained_count, 2);
+        assert_eq!(summary.enum_constrained_count, 1);
+        assert_eq!(summary.format_constrained_count, 1);
+        assert_eq!(summary.custom_error_message_count, 1);
+        assert_eq!(summary.total_constrained_rules(), 4);
+        assert_eq!(
+            summary
+                .types_breakdown
+                .iter()
+                .map(|(k, v)| (k.as_str(), *v))
+                .collect::<Vec<_>>(),
+            vec![("string", 2), ("date", 1), ("int", 1)]
+        );
+    }
+
+    #[test]
+    fn spec_descriptor_deserializes_legacy_json_without_new_fields() {
+        let legacy = r#"{
+            "fileType": "account",
+            "delimiter": "|",
+            "headerLine": true,
+            "columns": []
+        }"#;
+        let desc: SpecDescriptor = serde_json::from_str(legacy).unwrap();
+        assert!(!desc.has_footer);
+        assert!(desc.source_file.is_none());
+        assert!(desc.source_path.is_none());
     }
 }

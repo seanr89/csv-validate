@@ -6,7 +6,9 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::date_format::is_valid_dotnet_format;
-use crate::models::{FileConfig, ValidationConfig};
+use crate::models::{
+    FileConfig, SpecDescriptor, TemplateEntry, TemplateStatus, TemplateSummary, ValidationConfig,
+};
 use crate::type_validator::{SUPPORTED_TYPES, is_supported_type};
 
 /// Environment variable overriding the specifications directory.
@@ -60,6 +62,7 @@ pub struct SpecificationSelector {
     directory: PathBuf,
     file_configs: Vec<FileConfig>,
     load_errors: Vec<String>,
+    templates: Vec<TemplateEntry>,
 }
 
 impl Default for SpecificationSelector {
@@ -77,11 +80,12 @@ impl SpecificationSelector {
     /// Creates a selector by loading all valid `*.json` specifications from `directory`.
     pub fn from_directory(directory: impl AsRef<Path>) -> Self {
         let dir = directory.as_ref().to_path_buf();
-        let (file_configs, load_errors) = load_all_from_directory(&dir);
+        let (file_configs, load_errors, templates) = load_all_from_directory(&dir);
         Self {
             directory: dir,
             file_configs,
             load_errors,
+            templates,
         }
     }
 
@@ -129,6 +133,48 @@ impl SpecificationSelector {
             .into_iter()
             .filter_map(|ft| self.get_file_config(&ft))
             .collect()
+    }
+
+    /// Returns all discovered `*.json` template files (valid, empty, and invalid),
+    /// sorted by display name and then source filename.
+    pub fn list_all_templates(&self) -> &[TemplateEntry] {
+        &self.templates
+    }
+
+    /// Looks up a discovered template by `id`, `descriptor.file_type`, `display_name`,
+    /// or `source_file` (case-insensitive).
+    pub fn get_template(&self, query: &str) -> Option<&TemplateEntry> {
+        let needle = query.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.templates.iter().find(|entry| {
+            entry.id.eq_ignore_ascii_case(needle)
+                || entry
+                    .descriptor
+                    .as_ref()
+                    .is_some_and(|d| d.file_type.eq_ignore_ascii_case(needle))
+                || entry.display_name.eq_ignore_ascii_case(needle)
+                || entry.source_file.eq_ignore_ascii_case(needle)
+        })
+    }
+
+    /// Returns the source file path for a non-invalid loaded `file_type` (case-insensitive).
+    pub fn source_path_for(&self, file_type: &str) -> Option<&Path> {
+        let needle = file_type.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.templates
+            .iter()
+            .find(|entry| {
+                entry.status != TemplateStatus::Invalid
+                    && entry
+                        .descriptor
+                        .as_ref()
+                        .is_some_and(|d| d.file_type.eq_ignore_ascii_case(needle))
+            })
+            .map(|entry| Path::new(entry.source_path.as_str()))
     }
 }
 
@@ -202,13 +248,25 @@ fn is_schema_file(path: &Path) -> bool {
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".schema.json"))
 }
 
-fn load_all_from_directory(dir: &Path) -> (Vec<FileConfig>, Vec<String>) {
+fn file_name_string(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn file_stem_string(path: &Path) -> String {
+    path.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name_string(path))
+}
+
+fn load_all_from_directory(dir: &Path) -> (Vec<FileConfig>, Vec<String>, Vec<TemplateEntry>) {
     if !dir.is_dir() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
 
     let Ok(entries) = fs::read_dir(dir) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
 
     let mut paths: Vec<PathBuf> = entries
@@ -223,16 +281,38 @@ fn load_all_from_directory(dir: &Path) -> (Vec<FileConfig>, Vec<String>) {
     paths.sort();
 
     let mut load_errors = Vec::new();
-    let mut by_type: IndexMap<String, Vec<(PathBuf, FileConfig)>> = IndexMap::new();
+    let mut templates = Vec::new();
+    let mut by_type: IndexMap<String, Vec<(PathBuf, FileConfig, Option<String>)>> = IndexMap::new();
 
     for path in paths {
-        match load_file_config(&path) {
+        let raw_content = fs::read_to_string(&path).ok();
+        let loaded = match &raw_content {
+            Some(contents) => parse_file_config(&path, contents),
+            None => load_file_config(&path),
+        };
+        match loaded {
             Ok(cfg) => {
                 let norm = cfg.file_type.trim().to_ascii_lowercase();
-                by_type.entry(norm).or_default().push((path, cfg));
+                by_type
+                    .entry(norm)
+                    .or_default()
+                    .push((path, cfg, raw_content));
             }
             Err(err) => {
                 eprintln!("{err}");
+                let source_file = file_name_string(&path);
+                let display_name = file_stem_string(&path);
+                templates.push(TemplateEntry {
+                    id: source_file.clone(),
+                    display_name,
+                    status: TemplateStatus::Invalid,
+                    source_file,
+                    source_path: path.display().to_string(),
+                    descriptor: None,
+                    summary: None,
+                    error: Some(err.clone()),
+                    raw_content,
+                });
                 load_errors.push(err);
             }
         }
@@ -243,7 +323,7 @@ fn load_all_from_directory(dir: &Path) -> (Vec<FileConfig>, Vec<String>) {
         if entries.len() > 1 {
             let files: Vec<String> = entries
                 .iter()
-                .map(|(p, _)| p.display().to_string())
+                .map(|(p, _, _)| p.display().to_string())
                 .collect();
             let err = format!(
                 "Error loading specifications: duplicate fileType '{}' defined in multiple files: {}",
@@ -251,13 +331,57 @@ fn load_all_from_directory(dir: &Path) -> (Vec<FileConfig>, Vec<String>) {
                 files.join(", ")
             );
             eprintln!("{err}");
+            for (path, cfg, raw_content) in entries {
+                let source_file = file_name_string(&path);
+                templates.push(TemplateEntry {
+                    id: source_file.clone(),
+                    display_name: cfg.file_type.clone(),
+                    status: TemplateStatus::Invalid,
+                    source_file,
+                    source_path: path.display().to_string(),
+                    descriptor: None,
+                    summary: None,
+                    error: Some(err.clone()),
+                    raw_content,
+                });
+            }
             load_errors.push(err);
-        } else if let Some((_, cfg)) = entries.into_iter().next() {
+        } else if let Some((path, cfg, raw_content)) = entries.into_iter().next() {
+            let source_file = file_name_string(&path);
+            let descriptor = SpecDescriptor::from_file_config(&cfg, Some(&path));
+            let summary = TemplateSummary::from_columns(&descriptor.columns);
+            let status = if cfg.validation_configs.is_empty() {
+                TemplateStatus::Empty
+            } else {
+                TemplateStatus::Valid
+            };
+            templates.push(TemplateEntry {
+                id: cfg.file_type.clone(),
+                display_name: cfg.file_type.clone(),
+                status,
+                source_file,
+                source_path: path.display().to_string(),
+                descriptor: Some(descriptor),
+                summary: Some(summary),
+                error: None,
+                raw_content,
+            });
             configs.push(cfg);
         }
     }
 
-    (configs, load_errors)
+    templates.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+            .then_with(|| {
+                a.source_file
+                    .to_lowercase()
+                    .cmp(&b.source_file.to_lowercase())
+            })
+    });
+
+    (configs, load_errors, templates)
 }
 
 fn load_file_config(path: &Path) -> Result<FileConfig, String> {
@@ -268,7 +392,11 @@ fn load_file_config(path: &Path) -> Result<FileConfig, String> {
         )
     })?;
 
-    let raw: RawFileConfig = serde_json::from_str(&contents).map_err(|err| {
+    parse_file_config(path, &contents)
+}
+
+fn parse_file_config(path: &Path, contents: &str) -> Result<FileConfig, String> {
+    let raw: RawFileConfig = serde_json::from_str(contents).map_err(|err| {
         format!(
             "Error loading specification file '{}': {err}",
             path.display()
@@ -676,5 +804,93 @@ mod tests {
         );
         // 11 single-file errors + 1 duplicate fileType collision error
         assert_eq!(selector.load_errors().len(), 12);
+    }
+
+    #[test]
+    fn list_all_templates_includes_valid_empty_invalid_and_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Orders_Spec.json"),
+            r#"{
+                "fileType": "orders",
+                "delimiter": "|",
+                "headerLine": true,
+                "hasFooter": true,
+                "quoting": true,
+                "mapByHeader": true,
+                "validationConfigs": [
+                    {"name": "Id", "type": "int", "index": 0, "isNullable": false},
+                    {"name": "Note", "type": "string", "index": 1, "isNullable": true, "maxLength": 50}
+                ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Empty_Spec.json"),
+            r#"{"fileType": "empty", "delimiter": ",", "headerLine": false, "validationConfigs": []}"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("Broken_Spec.json"), "{ invalid json").unwrap();
+        fs::write(
+            dir.path().join("DupA_Spec.json"),
+            r#"{"fileType": "dup", "delimiter": ",", "headerLine": true, "validationConfigs": [{"name": "A", "type": "string", "index": 0}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("DupB_Spec.json"),
+            r#"{"fileType": "DUP", "delimiter": ",", "headerLine": true, "validationConfigs": [{"name": "B", "type": "string", "index": 0}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("spec.schema.json"),
+            r#"{"$schema": "https://json-schema.org/draft/2020-12/schema"}"#,
+        )
+        .unwrap();
+
+        let selector = SpecificationSelector::from_directory(dir.path());
+        let all = selector.list_all_templates();
+        assert_eq!(all.len(), 5);
+
+        let orders = selector.get_template("ORDERS").unwrap();
+        assert_eq!(orders.status, TemplateStatus::Valid);
+        assert_eq!(orders.source_file, "Orders_Spec.json");
+        let desc = orders.descriptor.as_ref().unwrap();
+        assert!(desc.has_footer);
+        assert!(desc.quoting);
+        assert!(desc.map_by_header);
+        assert_eq!(desc.source_file.as_deref(), Some("Orders_Spec.json"));
+        let summary = orders.summary.as_ref().unwrap();
+        assert_eq!(summary.column_count, 2);
+        assert_eq!(summary.required_count, 1);
+        assert_eq!(summary.nullable_count, 1);
+        assert_eq!(
+            selector.source_path_for("orders"),
+            Some(dir.path().join("Orders_Spec.json").as_path())
+        );
+
+        let empty = selector.get_template("Empty_Spec.json").unwrap();
+        assert_eq!(empty.status, TemplateStatus::Empty);
+        assert_eq!(empty.summary.as_ref().unwrap().column_count, 0);
+
+        let broken = selector.get_template("Broken_Spec.json").unwrap();
+        assert_eq!(broken.status, TemplateStatus::Invalid);
+        assert_eq!(broken.display_name, "Broken_Spec");
+        assert!(broken.error.is_some());
+        assert_eq!(broken.raw_content.as_deref(), Some("{ invalid json"));
+
+        let dup_a = selector.get_template("DupA_Spec.json").unwrap();
+        let dup_b = selector.get_template("DupB_Spec.json").unwrap();
+        assert_eq!(dup_a.status, TemplateStatus::Invalid);
+        assert_eq!(dup_b.status, TemplateStatus::Invalid);
+        assert!(
+            dup_a
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("duplicate fileType")
+        );
+        assert!(selector.source_path_for("dup").is_none());
+        assert!(selector.get_template("   ").is_none());
+        assert!(selector.get_template("missing").is_none());
     }
 }

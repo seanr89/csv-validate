@@ -1,11 +1,11 @@
-//! Specifications browser, column rule inspector, JSON viewer, and CSV-to-spec wizard modal.
+//! All-templates overview, configuration inspector, JSON viewer, and CSV-to-spec wizard modal.
 
 use std::path::Path;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
 
+use csv_validate_core::{SpecDescriptor, TemplateEntry, TemplateStatus};
 use csv_validate_gui::engine::Engine;
-use csv_validate_gui::model::SpecDescriptor;
 use csv_validate_gui::{format_delimiter_badge, storage};
 
 use super::super::components::{
@@ -14,12 +14,29 @@ use super::super::components::{
 };
 use super::super::icons::{Icon, paint_icon};
 use super::super::theme::Palette;
-use super::super::{ClientApp, FILE_EXTENSIONS, Route, SpecDetailTab, SpecsState, file_name};
+use super::super::{
+    ClientApp, FILE_EXTENSIONS, Route, SpecDetailTab, SpecViewMode, SpecsState,
+    TemplateStatusFilter, file_name,
+};
 
 pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egui::Context) {
     // Top action bar
     card(ui, palette, |ui| {
         ui.horizontal_wrapped(|ui| {
+            let mode_tabs = [
+                (
+                    SpecViewMode::Overview,
+                    Icon::FileSpreadsheet,
+                    format!("All Templates ({})", app.templates.len()),
+                ),
+                (
+                    SpecViewMode::Detail,
+                    Icon::FileCode,
+                    "Detail Inspector".to_string(),
+                ),
+            ];
+            segmented_tabs(ui, palette, &mut app.spec_browser.view_mode, &mode_tabs);
+
             let dir_label = app
                 .engine
                 .as_ref()
@@ -65,32 +82,6 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egu
         });
     });
 
-    if !app.spec_load_errors.is_empty() {
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(palette.warning_soft)
-            .stroke(Stroke::new(1.0, palette.warning.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_icon(ui.painter(), r, Icon::AlertTriangle, palette.warning);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} specification file(s) failed load validation",
-                            app.spec_load_errors.len()
-                        ))
-                        .strong()
-                        .color(palette.warning),
-                    );
-                });
-                for err in &app.spec_load_errors {
-                    ui.label(RichText::new(err).size(11.5).color(palette.text_secondary));
-                }
-            });
-    }
-
     ui.add_space(12.0);
     match &app.specs_state {
         SpecsState::Loading => {
@@ -118,13 +109,13 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egu
             });
             return;
         }
-        SpecsState::Ready if app.specs.is_empty() => {
+        SpecsState::Ready if app.templates.is_empty() => {
             card(ui, palette, |ui| {
                 if empty_state(
                     ui,
                     palette,
                     Icon::FileCode,
-                    "No populated specifications found",
+                    "No specification templates found",
                     "Generate a starter specification from a sample CSV or place *_Spec.json files in your specs folder.",
                     Some((Icon::Sparkles, "Generate from CSV")),
                 ) {
@@ -136,52 +127,320 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egu
         SpecsState::Ready => {}
     }
 
-    // Master-detail split
-    ui.horizontal_top(|ui| {
-        let total_w = ui.available_width();
-        let left_w = (total_w * 0.28).clamp(230.0, 290.0);
-        let right_w = (total_w - left_w - 12.0).max(320.0);
+    match app.spec_browser.view_mode {
+        SpecViewMode::Overview => show_overview(app, ui, palette),
+        SpecViewMode::Detail => {
+            // Master-detail split
+            ui.horizontal_top(|ui| {
+                let total_w = ui.available_width();
+                let left_w = (total_w * 0.28).clamp(230.0, 290.0);
+                let right_w = (total_w - left_w - 12.0).max(320.0);
 
-        ui.allocate_ui_with_layout(
-            Vec2::new(left_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                spec_list_pane(app, ui, palette);
-            },
-        );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        template_list_pane(app, ui, palette);
+                    },
+                );
 
-        ui.add_space(12.0);
+                ui.add_space(12.0);
 
-        ui.allocate_ui_with_layout(
-            Vec2::new(right_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                spec_detail_pane(app, ui, palette, ctx);
-            },
-        );
-    });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        template_detail_pane(app, ui, palette, ctx);
+                    },
+                );
+            });
+        }
+    }
 }
 
-fn spec_list_pane(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
+fn show_overview(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
+    let total = app.templates.len();
+    let valid_count = app
+        .templates
+        .iter()
+        .filter(|t| t.status == TemplateStatus::Valid)
+        .count();
+    let empty_count = app
+        .templates
+        .iter()
+        .filter(|t| t.status == TemplateStatus::Empty)
+        .count();
+    let invalid_count = app
+        .templates
+        .iter()
+        .filter(|t| t.status == TemplateStatus::Invalid)
+        .count();
+
+    // Summary & filter bar
+    card(ui, palette, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::All,
+                &format!("Total ({total})"),
+                palette.text_primary,
+                palette.surface_elevated,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Valid,
+                &format!("Valid ({valid_count})"),
+                palette.success,
+                palette.success_soft,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Empty,
+                &format!("Empty ({empty_count})"),
+                palette.warning,
+                palette.warning_soft,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Invalid,
+                &format!("Invalid ({invalid_count})"),
+                palette.danger,
+                palette.danger_soft,
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.spec_browser.query)
+                        .hint_text("Search name, file, delimiter, flags, columns…")
+                        .desired_width(280.0),
+                );
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                paint_icon(ui.painter(), r, Icon::Search, palette.text_muted);
+            });
+        });
+    });
+
+    ui.add_space(10.0);
+
+    let filtered = filtered_templates(
+        &app.templates,
+        &app.spec_browser.query,
+        app.spec_browser.status_filter,
+    );
+
+    let mut inspect_id: Option<String> = None;
+    let mut use_spec: Option<String> = None;
+
+    card(ui, palette, |ui| {
+        if filtered.is_empty() {
+            ui.label(
+                RichText::new("No templates match the current search or status filter.")
+                    .size(12.5)
+                    .color(palette.text_muted),
+            );
+            return;
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("all_templates_table_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("all_templates_table")
+                    .num_columns(6)
+                    .striped(true)
+                    .spacing([14.0, 10.0])
+                    .show(ui, |ui| {
+                        for heading in [
+                            "Status",
+                            "Template",
+                            "Delimiter",
+                            "Flags",
+                            "Columns / Details",
+                            "Actions",
+                        ] {
+                            ui.label(
+                                RichText::new(heading)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.text_secondary),
+                            );
+                        }
+                        ui.end_row();
+
+                        for entry in &filtered {
+                            status_badge(ui, palette, entry.status);
+
+                            let name_resp = ui
+                                .vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&entry.display_name)
+                                            .size(13.5)
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(&entry.source_file)
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(palette.text_muted),
+                                    );
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if name_resp.clicked() {
+                                inspect_id = Some(entry.id.clone());
+                            }
+
+                            if let Some(desc) = &entry.descriptor {
+                                ui.label(
+                                    RichText::new(format_delimiter_badge(&desc.delimiter))
+                                        .size(12.0)
+                                        .color(palette.text_secondary),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    render_flag_badges(ui, palette, desc);
+                                });
+                            } else {
+                                ui.label(RichText::new("—").color(palette.text_muted));
+                                ui.label(RichText::new("—").color(palette.text_muted));
+                            }
+
+                            match (&entry.summary, entry.status) {
+                                (Some(summary), TemplateStatus::Valid | TemplateStatus::Empty) => {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} cols ({} req · {} opt)",
+                                                summary.column_count,
+                                                summary.required_count,
+                                                summary.nullable_count
+                                            ))
+                                            .size(12.0)
+                                            .color(palette.text_primary),
+                                        );
+                                        let rules = summary.total_constrained_rules();
+                                        if rules > 0 {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{rules} constrained rule(s)"
+                                                ))
+                                                .size(11.0)
+                                                .color(palette.text_muted),
+                                            );
+                                        }
+                                    });
+                                }
+                                _ => {
+                                    let msg =
+                                        entry.error.as_deref().unwrap_or("Failed load validation");
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(truncate_text(msg, 64))
+                                                .size(11.5)
+                                                .color(palette.danger),
+                                        )
+                                        .wrap(),
+                                    )
+                                    .on_hover_text(msg);
+                                }
+                            }
+
+                            ui.horizontal(|ui| {
+                                if secondary_button(ui, palette, None, "Inspect", true).clicked() {
+                                    inspect_id = Some(entry.id.clone());
+                                }
+                                if entry.status == TemplateStatus::Valid
+                                    && let Some(desc) = &entry.descriptor
+                                    && primary_button(ui, palette, None, "Use", true).clicked()
+                                {
+                                    use_spec = Some(desc.file_type.clone());
+                                }
+                            });
+
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
+
+    if let Some(id) = inspect_id {
+        app.spec_browser.selected = Some(id);
+        app.spec_browser.cached_json_for = None;
+        app.spec_browser.column_query.clear();
+        app.spec_browser.view_mode = SpecViewMode::Detail;
+    }
+    if let Some(spec) = use_spec {
+        app.selected_spec = Some(spec);
+        app.route = Route::Validate;
+    }
+}
+
+fn template_list_pane(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
     card(ui, palette, |ui| {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
             paint_icon(ui.painter(), r, Icon::Search, palette.text_muted);
             ui.add(
                 egui::TextEdit::singleline(&mut app.spec_browser.query)
-                    .hint_text("Filter specifications…")
+                    .hint_text("Filter templates…")
                     .desired_width(ui.available_width()),
+            );
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::All,
+                "All",
+                palette.text_secondary,
+                palette.surface_elevated,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Valid,
+                "Valid",
+                palette.success,
+                palette.success_soft,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Empty,
+                "Empty",
+                palette.warning,
+                palette.warning_soft,
+            );
+            status_filter_pill(
+                ui,
+                palette,
+                &mut app.spec_browser.status_filter,
+                TemplateStatusFilter::Invalid,
+                "Invalid",
+                palette.danger,
+                palette.danger_soft,
             );
         });
         ui.add_space(8.0);
 
-        let needle = app.spec_browser.query.trim().to_lowercase();
-        let filtered: Vec<SpecDescriptor> = app
-            .specs
-            .iter()
-            .filter(|s| needle.is_empty() || s.file_type.to_lowercase().contains(&needle))
-            .cloned()
-            .collect();
+        let filtered = filtered_templates(
+            &app.templates,
+            &app.spec_browser.query,
+            app.spec_browser.status_filter,
+        );
 
         egui::ScrollArea::vertical()
             .id_salt("spec_list_scroll")
@@ -189,18 +448,18 @@ fn spec_list_pane(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
             .show(ui, |ui| {
                 if filtered.is_empty() {
                     ui.label(
-                        RichText::new("No matching specs")
+                        RichText::new("No matching templates")
                             .size(12.0)
                             .color(palette.text_muted),
                     );
                     return;
                 }
-                for spec in filtered {
+                for entry in filtered {
                     let selected = app
                         .spec_browser
                         .selected
                         .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(&spec.file_type));
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&entry.id));
                     let fill = if selected {
                         palette.accent_soft
                     } else {
@@ -222,47 +481,41 @@ fn spec_list_pane(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&spec.file_type).size(13.5).strong().color(
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.text_primary
-                                    },
-                                ));
+                                ui.label(
+                                    RichText::new(&entry.display_name)
+                                        .size(13.5)
+                                        .strong()
+                                        .color(if selected {
+                                            palette.accent
+                                        } else {
+                                            palette.text_primary
+                                        }),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        pill_badge(
-                                            ui,
-                                            None,
-                                            &format!("{} cols", spec.columns.len()),
-                                            palette.text_secondary,
-                                            palette.surface,
-                                        );
+                                        status_badge(ui, palette, entry.status);
                                     },
                                 );
                             });
                             ui.add_space(3.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    format_delimiter_badge(&spec.delimiter),
-                                    if spec.header_line {
-                                        "header"
-                                    } else {
-                                        "no header"
-                                    }
-                                ))
-                                .size(11.5)
-                                .color(palette.text_secondary),
-                            );
+                            let meta = match &entry.descriptor {
+                                Some(desc) => format!(
+                                    "{} · {} · {} cols",
+                                    entry.source_file,
+                                    format_delimiter_badge(&desc.delimiter),
+                                    desc.columns.len()
+                                ),
+                                None => entry.source_file.clone(),
+                            };
+                            ui.label(RichText::new(meta).size(11.0).color(palette.text_secondary));
                         })
                         .response
                         .interact(Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
 
                     if resp.clicked() {
-                        app.spec_browser.selected = Some(spec.file_type.clone());
+                        app.spec_browser.selected = Some(entry.id.clone());
                         app.spec_browser.cached_json_for = None;
                         app.spec_browser.column_query.clear();
                     }
@@ -272,21 +525,17 @@ fn spec_list_pane(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
     });
 }
 
-fn spec_detail_pane(
+fn template_detail_pane(
     app: &mut ClientApp,
     ui: &mut egui::Ui,
     palette: &Palette,
     ctx: &egui::Context,
 ) {
-    let Some(spec) = app
+    let Some(entry) = app
         .spec_browser
         .selected
         .as_deref()
-        .and_then(|name| {
-            app.specs
-                .iter()
-                .find(|s| s.file_type.eq_ignore_ascii_case(name))
-        })
+        .and_then(|id| app.templates.iter().find(|t| t.id.eq_ignore_ascii_case(id)))
         .cloned()
     else {
         card(ui, palette, |ui| {
@@ -294,8 +543,8 @@ fn spec_detail_pane(
                 ui,
                 palette,
                 Icon::FileCode,
-                "Select a specification",
-                "Choose a specification on the left to inspect its column schema and rules.",
+                "Select a template",
+                "Choose a template on the left to inspect its full configuration, column rules, or load errors.",
                 None,
             );
         });
@@ -303,99 +552,260 @@ fn spec_detail_pane(
     };
 
     // Refresh cached JSON if needed
-    if app.spec_browser.cached_json_for.as_deref() != Some(spec.file_type.as_str()) {
+    if app.spec_browser.cached_json_for.as_deref() != Some(entry.id.as_str()) {
         app.spec_browser.cached_json = app
             .engine
             .as_ref()
             .ok()
-            .and_then(|e| e.format_spec_json(&spec.file_type).ok())
-            .unwrap_or_else(|| serde_json::to_string_pretty(&spec).unwrap_or_default());
-        app.spec_browser.cached_json_for = Some(spec.file_type.clone());
+            .and_then(|e| e.format_template_json(&entry).ok())
+            .or_else(|| entry.raw_content.clone())
+            .or_else(|| {
+                entry
+                    .descriptor
+                    .as_ref()
+                    .and_then(|d| serde_json::to_string_pretty(d).ok())
+            })
+            .unwrap_or_default();
+        app.spec_browser.cached_json_for = Some(entry.id.clone());
     }
 
     card(ui, palette, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(&spec.file_type)
+                RichText::new(&entry.display_name)
                     .size(18.0)
                     .strong()
                     .color(palette.text_primary),
             );
+            status_badge(ui, palette, entry.status);
             pill_badge(
                 ui,
-                None,
-                &format!("{} columns", spec.columns.len()),
-                palette.accent,
-                palette.accent_soft,
-            );
-            pill_badge(
-                ui,
-                None,
-                &format_delimiter_badge(&spec.delimiter),
+                Some(Icon::FileCode),
+                &entry.source_file,
                 palette.text_secondary,
                 palette.surface_elevated,
             );
-            pill_badge(
-                ui,
-                None,
-                if spec.header_line {
-                    "Header row"
-                } else {
-                    "Headerless"
-                },
-                palette.text_secondary,
-                palette.surface_elevated,
-            );
-            if spec.quoting {
+            if let Some(desc) = &entry.descriptor {
                 pill_badge(
                     ui,
                     None,
-                    "RFC-4180 Quoting",
-                    palette.info,
-                    palette.info_soft,
+                    &format_delimiter_badge(&desc.delimiter),
+                    palette.text_secondary,
+                    palette.surface_elevated,
                 );
-            }
-            if spec.map_by_header {
-                pill_badge(ui, None, "Map by Header", palette.info, palette.info_soft);
+                render_flag_badges(ui, palette, desc);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_use = entry.status == TemplateStatus::Valid && entry.descriptor.is_some();
                 if primary_button(
                     ui,
                     palette,
                     Some(Icon::ArrowRight),
                     "Use in Validator",
+                    can_use,
+                )
+                .clicked()
+                    && let Some(desc) = &entry.descriptor
+                {
+                    app.selected_spec = Some(desc.file_type.clone());
+                    app.route = Route::Validate;
+                }
+                secondary_button(
+                    ui,
+                    palette,
+                    Some(Icon::SlidersHorizontal),
+                    "Edit Template",
+                    false,
+                )
+                .on_hover_text("Template editing coming in #25");
+                if secondary_button(
+                    ui,
+                    palette,
+                    Some(Icon::Copy),
+                    "Copy JSON",
+                    !app.spec_browser.cached_json.is_empty(),
+                )
+                .clicked()
+                {
+                    ctx.copy_text(app.spec_browser.cached_json.clone());
+                    app.notify(
+                        format!("Copied '{}' JSON to clipboard", entry.display_name),
+                        true,
+                    );
+                }
+                if secondary_button(
+                    ui,
+                    palette,
+                    Some(Icon::FolderOpen),
+                    "Reveal in Folder",
                     true,
                 )
                 .clicked()
                 {
-                    app.selected_spec = Some(spec.file_type.clone());
-                    app.route = Route::Validate;
-                }
-                if secondary_button(ui, palette, Some(Icon::Copy), "Copy JSON", true).clicked() {
-                    ctx.copy_text(app.spec_browser.cached_json.clone());
-                    app.notify(
-                        format!("Copied '{}' JSON to clipboard", spec.file_type),
-                        true,
-                    );
+                    let parent = Path::new(&entry.source_path)
+                        .parent()
+                        .unwrap_or_else(|| Path::new(&entry.source_path));
+                    if let Err(err) = open_in_file_manager(parent) {
+                        app.notify(format!("Unable to open folder: {err}"), false);
+                    }
                 }
             });
         });
 
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("Source path: {}", entry.source_path))
+                .size(11.0)
+                .monospace()
+                .color(palette.text_muted),
+        );
+
         ui.add_space(10.0);
+
+        if entry.status == TemplateStatus::Invalid {
+            egui::Frame::new()
+                .fill(palette.danger_soft)
+                .stroke(Stroke::new(1.0, palette.danger.gamma_multiply(0.5)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), r, Icon::XCircle, palette.danger);
+                        ui.label(
+                            RichText::new("Load Validation Failed")
+                                .strong()
+                                .color(palette.danger),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                entry
+                                    .error
+                                    .as_deref()
+                                    .unwrap_or("Unknown specification load error."),
+                            )
+                            .size(12.0)
+                            .color(palette.text_primary),
+                        )
+                        .wrap(),
+                    );
+                });
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Raw File Content (read-only)")
+                    .size(12.0)
+                    .strong()
+                    .color(palette.text_secondary),
+            );
+            ui.add_space(4.0);
+            render_readonly_json(
+                ui,
+                palette,
+                "invalid_raw_json_scroll",
+                &app.spec_browser.cached_json,
+            );
+            return;
+        }
+
+        let Some(desc) = &entry.descriptor else {
+            return;
+        };
+
+        // Summary metrics strip
+        if let Some(summary) = &entry.summary {
+            subtle_well(ui, palette, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(
+                        ui,
+                        None,
+                        &format!("{} columns", summary.column_count),
+                        palette.accent,
+                        palette.accent_soft,
+                    );
+                    pill_badge(
+                        ui,
+                        None,
+                        &format!("{} required", summary.required_count),
+                        palette.warning,
+                        palette.warning_soft,
+                    );
+                    pill_badge(
+                        ui,
+                        None,
+                        &format!("{} nullable", summary.nullable_count),
+                        palette.text_secondary,
+                        palette.surface,
+                    );
+                    if summary.total_constrained_rules() > 0 {
+                        pill_badge(
+                            ui,
+                            None,
+                            &format!(
+                                "{} length · {} enum · {} format",
+                                summary.length_constrained_count,
+                                summary.enum_constrained_count,
+                                summary.format_constrained_count
+                            ),
+                            palette.info,
+                            palette.info_soft,
+                        );
+                    }
+                    if summary.custom_error_message_count > 0 {
+                        pill_badge(
+                            ui,
+                            None,
+                            &format!("{} custom errors", summary.custom_error_message_count),
+                            palette.text_secondary,
+                            palette.surface,
+                        );
+                    }
+                    for (kind, count) in &summary.types_breakdown {
+                        pill_badge(
+                            ui,
+                            None,
+                            &format!("{kind}: {count}"),
+                            palette.text_secondary,
+                            palette.surface_elevated,
+                        );
+                    }
+                });
+            });
+            ui.add_space(10.0);
+        }
+
         let tabs = [
             (
                 SpecDetailTab::Columns,
                 Icon::FileSpreadsheet,
-                format!("Columns & Rules ({})", spec.columns.len()),
+                format!("Columns & Rules ({})", desc.columns.len()),
             ),
-            (SpecDetailTab::Json, Icon::FileCode, "Raw JSON".to_string()),
+            (
+                SpecDetailTab::Json,
+                Icon::FileCode,
+                "Raw JSON (read-only)".to_string(),
+            ),
         ];
         segmented_tabs(ui, palette, &mut app.spec_browser.detail_tab, &tabs);
         ui.add_space(10.0);
 
         match app.spec_browser.detail_tab {
             SpecDetailTab::Columns => {
+                if desc.columns.is_empty() {
+                    empty_state(
+                        ui,
+                        palette,
+                        Icon::AlertTriangle,
+                        "No columns defined",
+                        "This template parsed cleanly but defines zero columns, so it cannot be used to validate files yet.",
+                        None,
+                    );
+                    return;
+                }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     paint_icon(ui.painter(), r, Icon::Search, palette.text_muted);
@@ -428,7 +838,7 @@ fn spec_detail_pane(
                                 }
                                 ui.end_row();
 
-                                for col in &spec.columns {
+                                for col in &desc.columns {
                                     if !col_needle.is_empty()
                                         && !col.name.to_lowercase().contains(&col_needle)
                                         && !col.kind.to_lowercase().contains(&col_needle)
@@ -518,23 +928,174 @@ fn spec_detail_pane(
                     });
             }
             SpecDetailTab::Json => {
-                subtle_well(ui, palette, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("spec_raw_json_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let mut text = app.spec_browser.cached_json.clone();
-                            ui.add(
-                                egui::TextEdit::multiline(&mut text)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(ui.available_width())
-                                    .interactive(true),
-                            );
-                        });
-                });
+                render_readonly_json(
+                    ui,
+                    palette,
+                    "spec_raw_json_scroll",
+                    &app.spec_browser.cached_json,
+                );
             }
         }
     });
+}
+
+fn render_readonly_json(ui: &mut egui::Ui, palette: &Palette, scroll_id: &str, json: &str) {
+    subtle_well(ui, palette, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(scroll_id)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut readonly = json;
+                ui.add(
+                    egui::TextEdit::multiline(&mut readonly)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(ui.available_width()),
+                );
+            });
+    });
+}
+
+fn render_flag_badges(ui: &mut egui::Ui, palette: &Palette, desc: &SpecDescriptor) {
+    pill_badge(
+        ui,
+        None,
+        if desc.header_line {
+            "Header row"
+        } else {
+            "Headerless"
+        },
+        palette.text_secondary,
+        palette.surface_elevated,
+    );
+    if desc.has_footer {
+        pill_badge(ui, None, "Has Footer", palette.info, palette.info_soft);
+    }
+    if desc.quoting {
+        pill_badge(
+            ui,
+            None,
+            "RFC-4180 Quoting",
+            palette.info,
+            palette.info_soft,
+        );
+    }
+    if desc.map_by_header {
+        pill_badge(ui, None, "Map by Header", palette.info, palette.info_soft);
+    }
+}
+
+fn status_badge(ui: &mut egui::Ui, palette: &Palette, status: TemplateStatus) {
+    match status {
+        TemplateStatus::Valid => {
+            pill_badge(ui, None, "Valid", palette.success, palette.success_soft);
+        }
+        TemplateStatus::Empty => {
+            pill_badge(ui, None, "Empty", palette.warning, palette.warning_soft);
+        }
+        TemplateStatus::Invalid => {
+            pill_badge(ui, None, "Invalid", palette.danger, palette.danger_soft);
+        }
+    }
+}
+
+fn status_filter_pill(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    current: &mut TemplateStatusFilter,
+    target: TemplateStatusFilter,
+    label: &str,
+    fg: egui::Color32,
+    bg: egui::Color32,
+) {
+    let active = *current == target;
+    let fill = if active { bg } else { palette.surface };
+    let stroke = Stroke::new(1.0, if active { fg } else { palette.border_subtle });
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(11.5).strong().color(if active {
+                fg
+            } else {
+                palette.text_secondary
+            }));
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *current = target;
+    }
+}
+
+fn filtered_templates(
+    templates: &[TemplateEntry],
+    query: &str,
+    status_filter: TemplateStatusFilter,
+) -> Vec<TemplateEntry> {
+    let needle = query.trim().to_lowercase();
+    templates
+        .iter()
+        .filter(|entry| {
+            let status_ok = match status_filter {
+                TemplateStatusFilter::All => true,
+                TemplateStatusFilter::Valid => entry.status == TemplateStatus::Valid,
+                TemplateStatusFilter::Empty => entry.status == TemplateStatus::Empty,
+                TemplateStatusFilter::Invalid => entry.status == TemplateStatus::Invalid,
+            };
+            if !status_ok {
+                return false;
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            if entry.display_name.to_lowercase().contains(&needle)
+                || entry.source_file.to_lowercase().contains(&needle)
+                || entry.status.to_string().contains(&needle)
+                || entry
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.to_lowercase().contains(&needle))
+            {
+                return true;
+            }
+            if let Some(desc) = &entry.descriptor {
+                if desc.delimiter.to_lowercase().contains(&needle)
+                    || format_delimiter_badge(&desc.delimiter)
+                        .to_lowercase()
+                        .contains(&needle)
+                    || (desc.header_line && "header".contains(&needle))
+                    || (!desc.header_line && "headerless".contains(&needle))
+                    || (desc.has_footer && "footer".contains(&needle))
+                    || (desc.quoting && "quoting".contains(&needle))
+                    || (desc.map_by_header && "map by header".contains(&needle))
+                {
+                    return true;
+                }
+                if desc.columns.iter().any(|c| {
+                    c.name.to_lowercase().contains(&needle)
+                        || c.kind.to_lowercase().contains(&needle)
+                        || c.rule_summary().to_lowercase().contains(&needle)
+                }) {
+                    return true;
+                }
+            }
+            false
+        })
+        .cloned()
+        .collect()
+}
+
+fn truncate_text(s: &str, max_chars: usize) -> String {
+    let single = s.lines().next().unwrap_or(s).trim();
+    if single.chars().count() <= max_chars {
+        single.to_string()
+    } else {
+        let prefix: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    }
 }
 
 /// Renders the "Generate Spec from CSV" wizard modal when `infer_modal.open` is true.
