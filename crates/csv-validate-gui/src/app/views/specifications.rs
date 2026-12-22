@@ -50,13 +50,8 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, ctx: &egu
                 .as_ref()
                 .map(|e| e.spec_dir().display().to_string())
                 .unwrap_or_else(|_| "Not resolved".into());
-            pill_badge(
-                ui,
-                Some(Icon::FolderOpen),
-                &dir_label,
-                palette.text_secondary,
-                palette.surface_elevated,
-            );
+            let max_dir_w = (ui.available_width() - 530.0).clamp(120.0, 360.0);
+            path_pill_badge(ui, palette, &dir_label, max_dir_w);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary_button(
@@ -262,129 +257,265 @@ fn show_overview(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
             return;
         }
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("all_templates_table_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("all_templates_table")
-                    .num_columns(6)
-                    .striped(true)
-                    .spacing([14.0, 10.0])
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let cols = OverviewTableColumns::compute(ui.available_width());
+
+                // Header row
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(OverviewTableColumns::ROW_PAD_X as i8, 6))
                     .show(ui, |ui| {
-                        for heading in [
-                            "Status",
-                            "Template",
-                            "Delimiter",
-                            "Flags",
-                            "Columns / Details",
-                            "Actions",
-                        ] {
-                            ui.label(
-                                RichText::new(heading)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(palette.text_secondary),
-                            );
-                        }
-                        ui.end_row();
-
-                        for entry in &filtered {
-                            status_badge(ui, palette, entry.status);
-
-                            let name_resp = ui
-                                .vertical(|ui| {
+                        ui.set_width(cols.inner_width);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = OverviewTableColumns::COL_GAP;
+                            for (heading, width, layout) in [
+                                (
+                                    "Status",
+                                    cols.status,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                ),
+                                (
+                                    "Template",
+                                    cols.template,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                ),
+                                (
+                                    "Delimiter",
+                                    cols.delimiter,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                ),
+                                (
+                                    "Flags",
+                                    cols.flags,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                ),
+                                (
+                                    "Columns / Details",
+                                    cols.details,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                ),
+                                (
+                                    "Actions",
+                                    cols.actions,
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                ),
+                            ] {
+                                table_cell(ui, width, layout, |ui| {
                                     ui.label(
-                                        RichText::new(&entry.display_name)
-                                            .size(13.5)
+                                        RichText::new(heading)
+                                            .size(12.0)
                                             .strong()
-                                            .color(palette.text_primary),
+                                            .color(palette.text_secondary),
                                     );
-                                    ui.label(
-                                        RichText::new(&entry.source_file)
-                                            .size(11.0)
-                                            .monospace()
-                                            .color(palette.text_muted),
-                                    );
-                                })
+                                });
+                            }
+                        });
+                    });
+
+                let (div_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(cols.table_width, 1.0), Sense::hover());
+                ui.painter().hline(
+                    div_rect.x_range(),
+                    div_rect.center().y,
+                    Stroke::new(1.0, palette.border_subtle),
+                );
+                ui.add_space(4.0);
+
+                for (idx, entry) in filtered.iter().enumerate() {
+                    let row_fill = if idx % 2 == 1 {
+                        ui.visuals().faint_bg_color
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+
+                    egui::Frame::new()
+                        .fill(row_fill)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(OverviewTableColumns::ROW_PAD_X as i8, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(cols.inner_width);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = OverviewTableColumns::COL_GAP;
+
+                                // Status
+                                table_cell(
+                                    ui,
+                                    cols.status,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        status_badge(ui, palette, entry.status);
+                                    },
+                                );
+
+                                // Template
+                                let name_resp = table_cell(
+                                    ui,
+                                    cols.template,
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.display_name)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(palette.text_primary),
+                                            )
+                                            .selectable(false)
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.source_file)
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(palette.text_muted),
+                                            )
+                                            .selectable(false)
+                                            .truncate(),
+                                        );
+                                    },
+                                )
                                 .response
                                 .interact(Sense::click())
+                                .on_hover_text(format!(
+                                    "{} ({})",
+                                    entry.display_name, entry.source_file
+                                ))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if name_resp.clicked() {
-                                inspect_id = Some(entry.id.clone());
-                            }
-
-                            if let Some(desc) = &entry.descriptor {
-                                ui.label(
-                                    RichText::new(format_delimiter_badge(&desc.delimiter))
-                                        .size(12.0)
-                                        .color(palette.text_secondary),
-                                );
-                                ui.horizontal_wrapped(|ui| {
-                                    render_flag_badges(ui, palette, desc);
-                                });
-                            } else {
-                                ui.label(RichText::new("—").color(palette.text_muted));
-                                ui.label(RichText::new("—").color(palette.text_muted));
-                            }
-
-                            match (&entry.summary, entry.status) {
-                                (Some(summary), TemplateStatus::Valid | TemplateStatus::Empty) => {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} cols ({} req · {} opt)",
-                                                summary.column_count,
-                                                summary.required_count,
-                                                summary.nullable_count
-                                            ))
-                                            .size(12.0)
-                                            .color(palette.text_primary),
-                                        );
-                                        let rules = summary.total_constrained_rules();
-                                        if rules > 0 {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{rules} constrained rule(s)"
-                                                ))
-                                                .size(11.0)
-                                                .color(palette.text_muted),
-                                            );
-                                        }
-                                    });
-                                }
-                                _ => {
-                                    let msg =
-                                        entry.error.as_deref().unwrap_or("Failed load validation");
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(truncate_text(msg, 64))
-                                                .size(11.5)
-                                                .color(palette.danger),
-                                        )
-                                        .wrap(),
-                                    )
-                                    .on_hover_text(msg);
-                                }
-                            }
-
-                            ui.horizontal(|ui| {
-                                if secondary_button(ui, palette, None, "Inspect", true).clicked() {
+                                if name_resp.clicked() {
                                     inspect_id = Some(entry.id.clone());
                                 }
-                                if secondary_button(ui, palette, None, "Edit", true).clicked() {
-                                    edit_entry = Some((*entry).clone());
-                                }
-                                if entry.status == TemplateStatus::Valid
-                                    && let Some(desc) = &entry.descriptor
-                                    && primary_button(ui, palette, None, "Use", true).clicked()
-                                {
-                                    use_spec = Some(desc.file_type.clone());
-                                }
-                            });
 
-                            ui.end_row();
-                        }
-                    });
+                                // Delimiter
+                                table_cell(
+                                    ui,
+                                    cols.delimiter,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if let Some(desc) = &entry.descriptor {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format_delimiter_badge(
+                                                        &desc.delimiter,
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(palette.text_secondary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        } else {
+                                            ui.label(RichText::new("—").color(palette.text_muted));
+                                        }
+                                    },
+                                );
+
+                                // Flags
+                                table_cell(
+                                    ui,
+                                    cols.flags,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if let Some(desc) = &entry.descriptor {
+                                            ui.horizontal_wrapped(|ui| {
+                                                render_flag_badges(ui, palette, desc);
+                                            });
+                                        } else {
+                                            ui.label(RichText::new("—").color(palette.text_muted));
+                                        }
+                                    },
+                                );
+
+                                // Columns / Details
+                                table_cell(
+                                    ui,
+                                    cols.details,
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        match (&entry.summary, entry.status) {
+                                            (
+                                                Some(summary),
+                                                TemplateStatus::Valid | TemplateStatus::Empty,
+                                            ) => {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "{} cols ({} req · {} opt)",
+                                                            summary.column_count,
+                                                            summary.required_count,
+                                                            summary.nullable_count
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(palette.text_primary),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                let rules = summary.total_constrained_rules();
+                                                if rules > 0 {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "{rules} constrained rule(s)"
+                                                            ))
+                                                            .size(11.0)
+                                                            .color(palette.text_muted),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                }
+                                            }
+                                            _ => {
+                                                let msg = entry
+                                                    .error
+                                                    .as_deref()
+                                                    .unwrap_or("Failed load validation");
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(msg)
+                                                            .size(11.5)
+                                                            .color(palette.danger),
+                                                    )
+                                                    .wrap(),
+                                                )
+                                                .on_hover_text(msg);
+                                            }
+                                        }
+                                    },
+                                );
+
+                                // Actions (right-aligned; emitted right-to-left for [Inspect] [Edit] [Use])
+                                table_cell(
+                                    ui,
+                                    cols.actions,
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if entry.status == TemplateStatus::Valid
+                                            && let Some(desc) = &entry.descriptor
+                                            && primary_button(ui, palette, None, "Use", true)
+                                                .clicked()
+                                        {
+                                            use_spec = Some(desc.file_type.clone());
+                                        }
+                                        if secondary_button(ui, palette, None, "Edit", true)
+                                            .clicked()
+                                        {
+                                            edit_entry = Some((*entry).clone());
+                                        }
+                                        if secondary_button(ui, palette, None, "Inspect", true)
+                                            .clicked()
+                                        {
+                                            inspect_id = Some(entry.id.clone());
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                }
             });
     });
 
@@ -1110,14 +1241,90 @@ fn filtered_templates(
         .collect()
 }
 
-fn truncate_text(s: &str, max_chars: usize) -> String {
-    let single = s.lines().next().unwrap_or(s).trim();
-    if single.chars().count() <= max_chars {
-        single.to_string()
-    } else {
-        let prefix: String = single.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{prefix}…")
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OverviewTableColumns {
+    table_width: f32,
+    inner_width: f32,
+    status: f32,
+    template: f32,
+    delimiter: f32,
+    flags: f32,
+    details: f32,
+    actions: f32,
+}
+
+impl OverviewTableColumns {
+    const ROW_PAD_X: f32 = 10.0;
+    const COL_GAP: f32 = 12.0;
+    const STATUS_W: f32 = 70.0;
+    const DELIMITER_W: f32 = 84.0;
+    const ACTIONS_W: f32 = 234.0;
+    const MIN_TEMPLATE_W: f32 = 150.0;
+    const MIN_FLAGS_W: f32 = 110.0;
+    const MIN_DETAILS_W: f32 = 160.0;
+    const MIN_TABLE_WIDTH: f32 = 2.0 * Self::ROW_PAD_X
+        + 5.0 * Self::COL_GAP
+        + Self::STATUS_W
+        + Self::MIN_TEMPLATE_W
+        + Self::DELIMITER_W
+        + Self::MIN_FLAGS_W
+        + Self::MIN_DETAILS_W
+        + Self::ACTIONS_W;
+
+    fn compute(available_width: f32) -> Self {
+        let table_width = available_width.max(Self::MIN_TABLE_WIDTH);
+        let inner_width = table_width - 2.0 * Self::ROW_PAD_X;
+        let extra = (table_width - Self::MIN_TABLE_WIDTH).max(0.0);
+        Self {
+            table_width,
+            inner_width,
+            status: Self::STATUS_W,
+            template: Self::MIN_TEMPLATE_W + extra * 0.42,
+            delimiter: Self::DELIMITER_W,
+            flags: Self::MIN_FLAGS_W + extra * 0.16,
+            details: Self::MIN_DETAILS_W + extra * 0.42,
+            actions: Self::ACTIONS_W,
+        }
     }
+}
+
+fn table_cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    layout: egui::Layout,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        add_contents(ui)
+    })
+}
+
+fn path_pill_badge(ui: &mut egui::Ui, palette: &Palette, label: &str, max_width: f32) {
+    let resp = egui::Frame::new()
+        .fill(palette.surface_elevated)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.set_max_width((max_width - 16.0).max(40.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                paint_icon(ui.painter(), rect, Icon::FolderOpen, palette.text_secondary);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .size(11.5)
+                            .strong()
+                            .color(palette.text_secondary),
+                    )
+                    .truncate(),
+                );
+            });
+        })
+        .response;
+    resp.on_hover_text(label);
 }
 
 /// Renders the "Generate Spec from CSV" wizard modal when `infer_modal.open` is true.
@@ -1464,4 +1671,70 @@ fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
         std::process::Command::new("xdg-open").arg(dir).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OverviewTableColumns;
+
+    fn assert_sums_to_table_width(cols: OverviewTableColumns) {
+        let content_sum = cols.status
+            + cols.template
+            + cols.delimiter
+            + cols.flags
+            + cols.details
+            + cols.actions
+            + 5.0 * OverviewTableColumns::COL_GAP;
+        assert!(
+            (content_sum - cols.inner_width).abs() < 1e-3,
+            "content_sum ({content_sum}) != inner_width ({})",
+            cols.inner_width
+        );
+        let full_sum = cols.inner_width + 2.0 * OverviewTableColumns::ROW_PAD_X;
+        assert!(
+            (full_sum - cols.table_width).abs() < 1e-3,
+            "full_sum ({full_sum}) != table_width ({})",
+            cols.table_width
+        );
+    }
+
+    #[test]
+    fn narrow_viewport_clamps_to_min_table_width() {
+        let cols = OverviewTableColumns::compute(640.0);
+        assert_eq!(cols.table_width, OverviewTableColumns::MIN_TABLE_WIDTH);
+        assert_eq!(cols.status, OverviewTableColumns::STATUS_W);
+        assert_eq!(cols.delimiter, OverviewTableColumns::DELIMITER_W);
+        assert_eq!(cols.actions, OverviewTableColumns::ACTIONS_W);
+        assert_eq!(cols.template, OverviewTableColumns::MIN_TEMPLATE_W);
+        assert_eq!(cols.flags, OverviewTableColumns::MIN_FLAGS_W);
+        assert_eq!(cols.details, OverviewTableColumns::MIN_DETAILS_W);
+        assert_sums_to_table_width(cols);
+    }
+
+    #[test]
+    fn default_viewport_fills_available_width() {
+        let cols = OverviewTableColumns::compute(960.0);
+        assert_eq!(cols.table_width, 960.0);
+        assert!(cols.template > OverviewTableColumns::MIN_TEMPLATE_W);
+        assert!(cols.flags > OverviewTableColumns::MIN_FLAGS_W);
+        assert!(cols.details > OverviewTableColumns::MIN_DETAILS_W);
+        assert_sums_to_table_width(cols);
+    }
+
+    #[test]
+    fn wide_viewport_expands_flexible_columns_only() {
+        let cols = OverviewTableColumns::compute(1440.0);
+        assert_eq!(cols.table_width, 1440.0);
+        assert_eq!(cols.status, OverviewTableColumns::STATUS_W);
+        assert_eq!(cols.delimiter, OverviewTableColumns::DELIMITER_W);
+        assert_eq!(cols.actions, OverviewTableColumns::ACTIONS_W);
+
+        let extra = 1440.0 - OverviewTableColumns::MIN_TABLE_WIDTH;
+        assert!(
+            (cols.template - (OverviewTableColumns::MIN_TEMPLATE_W + extra * 0.42)).abs() < 1e-3
+        );
+        assert!((cols.flags - (OverviewTableColumns::MIN_FLAGS_W + extra * 0.16)).abs() < 1e-3);
+        assert!((cols.details - (OverviewTableColumns::MIN_DETAILS_W + extra * 0.42)).abs() < 1e-3);
+        assert_sums_to_table_width(cols);
+    }
 }
