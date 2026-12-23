@@ -51,3 +51,6 @@ jobs:
 
       - name: Run workspace test suite
         run: cargo test --workspace
+
+      - name: Run versioning script unit tests
+        run: python3 -m unittest -v scripts/test_bump_version.py

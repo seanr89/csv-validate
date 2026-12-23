@@ -21,6 +21,7 @@ use eframe::egui::{
 use csv_validate_core::{
     FileConfig, SpecInferOptions, TemplateEntry, parse_and_validate_spec_json,
 };
+use csv_validate_gui::changelog::{self, ChangelogRelease};
 use csv_validate_gui::engine::{Engine, LoadedSpecs};
 use csv_validate_gui::history::{HistoryFilter, RunHistoryStore};
 use csv_validate_gui::inspector::{self, ErrorFilter, ErrorRow};
@@ -45,6 +46,7 @@ pub enum Route {
     Specifications,
     History,
     Settings,
+    About,
 }
 
 impl Route {
@@ -54,6 +56,7 @@ impl Route {
             Self::Specifications => "Specifications",
             Self::History => "Run History",
             Self::Settings => "Configuration",
+            Self::About => "About",
         }
     }
 
@@ -69,6 +72,7 @@ impl Route {
             Self::Settings => {
                 "Theme preferences, specification paths, validation defaults, and shortcuts"
             }
+            Self::About => "Application version, build metadata, and release changelog",
         }
     }
 }
@@ -325,6 +329,7 @@ pub struct ClientApp {
     pub history_filter: HistoryFilter,
     pub confirm_clear_history: bool,
     pub max_errors_draft: String,
+    pub changelog: Vec<ChangelogRelease>,
     pub brand_icon: Option<TextureHandle>,
     pub toast: Option<Toast>,
     pub tx: Sender<Msg>,
@@ -381,6 +386,7 @@ impl ClientApp {
             history_filter: HistoryFilter::default(),
             confirm_clear_history: false,
             max_errors_draft,
+            changelog: changelog::parse_changelog(changelog::EMBEDDED_CHANGELOG),
             brand_icon,
             toast: None,
             tx,
@@ -842,6 +848,7 @@ impl ClientApp {
         let nav_2 = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
         let nav_3 = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3);
         let nav_4 = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num4);
+        let nav_5 = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num5);
         let toggle_sidebar = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
         let open_file = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
         let run_val = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
@@ -855,6 +862,8 @@ impl ClientApp {
             self.route = Route::History;
         } else if ctx.input_mut(|i| i.consume_shortcut(&nav_4)) {
             self.route = Route::Settings;
+        } else if ctx.input_mut(|i| i.consume_shortcut(&nav_5)) {
+            self.route = Route::About;
         }
 
         if ctx.input_mut(|i| i.consume_shortcut(&toggle_sidebar)) {
@@ -1018,6 +1027,7 @@ impl eframe::App for ClientApp {
                 Route::Specifications => views::specifications::show(self, ui, &palette, &ctx),
                 Route::History => views::history::show(self, ui, &palette, &ctx),
                 Route::Settings => views::settings::show(self, ui, &palette, &ctx),
+                Route::About => views::about::show(self, ui, &palette, &ctx),
             });
 
         views::specifications::show_infer_modal(self, &ctx, &palette);
