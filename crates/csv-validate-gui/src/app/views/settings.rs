@@ -403,8 +403,8 @@ fn diagnostics_and_shortcuts_card(
 
         let shortcuts = [
             (
-                "⌘ 1 – ⌘ 4",
-                "Switch between Validate, Specifications, History, and Configuration",
+                "⌘ 1 – ⌘ 5",
+                "Switch between Validate, Specifications, History, Configuration, and About",
             ),
             ("⌘ B", "Collapse or expand the left navigation sidebar"),
             ("⌘ O", "Open file picker to choose a CSV / delimited file"),

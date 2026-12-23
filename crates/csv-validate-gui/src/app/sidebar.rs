@@ -85,9 +85,20 @@ pub fn show(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette) {
                     "Settings & validation defaults (⌘4)",
                     || app.route = Route::Settings,
                 );
+                nav_item(
+                    ui,
+                    palette,
+                    collapsed,
+                    app.route == Route::About,
+                    Icon::Info,
+                    "About",
+                    None,
+                    "Version info & changelog (⌘5)",
+                    || app.route = Route::About,
+                );
 
                 // Push utility footer to bottom of sidebar.
-                let reserve = if collapsed { 112.0 } else { 132.0 };
+                let reserve = if collapsed { 134.0 } else { 156.0 };
                 let spacer = (ui.available_height() - reserve).max(8.0);
                 ui.add_space(spacer);
 
@@ -344,4 +355,42 @@ fn footer(app: &mut ClientApp, ui: &mut egui::Ui, palette: &Palette, collapsed: 
             app.save_settings();
         },
     );
+
+    ui.add_space(4.0);
+    let version_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let version_resp = if collapsed {
+        ui.vertical_centered(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&version_text)
+                        .monospace()
+                        .size(10.5)
+                        .color(palette.text_muted),
+                )
+                .sense(Sense::click()),
+            )
+        })
+        .inner
+    } else {
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("CSV Validate {version_text}"))
+                        .monospace()
+                        .size(11.0)
+                        .color(palette.text_muted),
+                )
+                .sense(Sense::click()),
+            )
+        })
+        .inner
+    };
+    if version_resp
+        .on_hover_text("View version info & changelog (⌘5)")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        app.route = Route::About;
+    }
 }

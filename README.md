@@ -109,3 +109,26 @@ JSON specifications live in `specifications/`:
 - `specifications/Transaction_Spec.json`
 
 Override the discovery directory via `--spec-dir <dir>` (CLI) or `CSV_VALIDATE_SPEC_DIR`.
+
+---
+
+## Versioning & Changelog
+
+This repository uses [Semantic Versioning](https://semver.org/) tracked in `[workspace.package]` inside `Cargo.toml` and summarized in [`CHANGELOG.md`](CHANGELOG.md) (also viewable offline inside the desktop GUI under **About**, `⌘5`).
+
+On every merge to `main`, `.github/workflows/version.yml` runs `scripts/bump_version.py` to:
+1. Bump the workspace version in `Cargo.toml` and matching workspace entries in `Cargo.lock`.
+2. Prepend a new dated release section to `CHANGELOG.md`.
+3. Commit the update with `[skip ci]` and push an annotated `vX.Y.Z` tag.
+
+Control the bump level by including a hashtag in the PR/commit message (case-insensitive; precedence `#major` > `#minor` > `#patch`):
+
+| Tag | Bump | Example (`0.1.0` →) |
+| :--- | :--- | :--- |
+| `#major` | Major | `1.0.0` |
+| `#minor` *(default)* | Minor | `0.2.0` |
+| `#patch` | Patch | `0.1.1` |
+
+When no tag is present, merges default to a **`minor`** bump.
+
+> **Note:** Tags pushed using the default `GITHUB_TOKEN` do not automatically trigger `on: push: tags:` workflows (such as `.github/workflows/release.yml`). Trigger `release.yml` via `workflow_dispatch` or configure a PAT/GitHub App token if automatic tag-triggered runs are desired.

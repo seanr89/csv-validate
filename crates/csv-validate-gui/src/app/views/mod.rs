@@ -1,5 +1,6 @@
 //! Application screen modules.
 
+pub mod about;
 pub mod history;
 pub mod settings;
 pub mod spec_editor;

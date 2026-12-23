@@ -5,6 +5,7 @@
 
 pub use csv_validate_core::models as model;
 
+pub mod changelog;
 pub mod engine;
 pub mod export;
 pub mod history;

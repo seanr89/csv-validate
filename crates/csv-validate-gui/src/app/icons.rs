@@ -9,6 +9,7 @@ pub enum Icon {
     FileCode,
     History,
     Settings,
+    Info,
     PanelLeftClose,
     PanelLeftOpen,
     Sun,
@@ -348,6 +349,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::ChevronDown => {
             poly(&[(0.24, 0.38), (0.50, 0.64), (0.76, 0.38)]);
+        }
+        Icon::Info => {
+            painter.circle_stroke(pt(0.50, 0.50), rect.width() * 0.38, stroke);
+            line((0.50, 0.46), (0.50, 0.72));
+            painter.circle_filled(pt(0.50, 0.30), w * 0.85, color);
         }
     }
 }
