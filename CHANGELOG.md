@@ -4,6 +4,10 @@ All notable changes to `csv-validate` are documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/). Merges to `main` automatically bump the workspace version and prepend a new entry using PR/commit message tags (`#major`, `#minor`, `#patch`), defaulting to `#minor` when no tag is present.
 
+## [0.2.0] - 2026-12-23
+
+- feat(gui,ci): add About page, changelog support, and automated SemVer versioning (#33) (#34)
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
