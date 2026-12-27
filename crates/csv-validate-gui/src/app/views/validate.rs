@@ -1236,6 +1236,7 @@ fn table_row(
 
 /// Number of invalid *data* lines (excludes an invalid header line).
 fn data_invalid(stats: &ReportStats) -> u64 {
-    let header_invalid = u64::from(!stats.header_valid && stats.total_lines > stats.data_lines);
-    stats.invalid_lines.saturating_sub(header_invalid)
+    let header_footer_invalid = (u64::from(!stats.header_valid) + u64::from(!stats.footer_valid))
+        .min(stats.total_lines.saturating_sub(stats.data_lines));
+    stats.invalid_lines.saturating_sub(header_footer_invalid)
 }

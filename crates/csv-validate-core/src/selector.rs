@@ -3,13 +3,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
+use regex::Regex;
 use serde::Deserialize;
 
 use crate::date_format::is_valid_dotnet_format;
 use crate::models::{
-    FileConfig, SpecDescriptor, TemplateEntry, TemplateStatus, TemplateSummary, ValidationConfig,
+    CrossFieldRuleConfig, FileConfig, FooterConfig, SpecDescriptor, TemplateEntry, TemplateStatus,
+    TemplateSummary, ValidationConfig, deserialize_opt_string_or_number,
 };
-use crate::type_validator::{SUPPORTED_TYPES, is_supported_type};
+use crate::rules::{is_range_supported_type, parse_comparable_value};
+use crate::type_validator::{
+    DEFAULT_DATE_FORMATS, DEFAULT_DATETIME_FORMATS, SUPPORTED_TYPES, is_supported_type,
+};
 
 /// Environment variable overriding the specifications directory.
 pub const SPEC_DIR_ENV: &str = "CSV_VALIDATE_SPEC_DIR";
@@ -26,12 +31,40 @@ struct RawFileConfig {
     header_line: bool,
     #[serde(default, alias = "hasFooter", alias = "HasFooter")]
     has_footer: bool,
+    #[serde(default, alias = "footerConfig", alias = "FooterConfig")]
+    footer_config: Option<RawFooterConfig>,
     #[serde(default, alias = "quoting", alias = "Quoting")]
     quoting: bool,
     #[serde(default, alias = "mapByHeader", alias = "MapByHeader")]
     map_by_header: bool,
+    #[serde(default, alias = "uniqueKeys", alias = "UniqueKeys")]
+    unique_keys: Option<Vec<Vec<String>>>,
+    #[serde(default, alias = "crossFieldRules", alias = "CrossFieldRules")]
+    cross_field_rules: Option<Vec<CrossFieldRuleConfig>>,
     #[serde(alias = "validationConfigs", alias = "ValidationConfigs")]
     validation_configs: Option<Vec<Option<RawValidationConfig>>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawFooterConfig {
+    #[serde(default, alias = "prefix", alias = "Prefix")]
+    prefix: Option<String>,
+    #[serde(default, alias = "pattern", alias = "Pattern")]
+    pattern: Option<String>,
+    #[serde(
+        default,
+        alias = "recordCountFieldIndex",
+        alias = "RecordCountFieldIndex"
+    )]
+    record_count_field_index: Option<i32>,
+    #[serde(default, alias = "countIncludesHeader", alias = "CountIncludesHeader")]
+    count_includes_header: bool,
+    #[serde(default, alias = "countIncludesFooter", alias = "CountIncludesFooter")]
+    count_includes_footer: bool,
+    #[serde(default, alias = "expectedFieldCount", alias = "ExpectedFieldCount")]
+    expected_field_count: Option<usize>,
+    #[serde(default, alias = "fields", alias = "Fields")]
+    fields: Option<Vec<Option<RawValidationConfig>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +85,24 @@ struct RawValidationConfig {
     allowed_values: Option<Vec<String>>,
     #[serde(default, alias = "formats", alias = "Formats")]
     formats: Option<Vec<String>>,
+    #[serde(default, alias = "pattern", alias = "Pattern")]
+    pattern: Option<String>,
+    #[serde(
+        default,
+        alias = "min",
+        alias = "Min",
+        deserialize_with = "deserialize_opt_string_or_number"
+    )]
+    min: Option<String>,
+    #[serde(
+        default,
+        alias = "max",
+        alias = "Max",
+        deserialize_with = "deserialize_opt_string_or_number"
+    )]
+    max: Option<String>,
+    #[serde(default, alias = "unique", alias = "Unique")]
+    unique: bool,
     #[serde(default, alias = "errorMessage", alias = "ErrorMessage")]
     error_message: Option<String>,
 }
@@ -403,25 +454,27 @@ pub fn validate_file_config(config: &FileConfig) -> Vec<String> {
         delimiter: Some(config.delimiter.clone()),
         header_line: config.header_line,
         has_footer: config.has_footer,
+        footer_config: config.footer_config.as_ref().map(|fc| RawFooterConfig {
+            prefix: fc.prefix.clone(),
+            pattern: fc.pattern.clone(),
+            record_count_field_index: fc.record_count_field_index,
+            count_includes_header: fc.count_includes_header,
+            count_includes_footer: fc.count_includes_footer,
+            expected_field_count: fc.expected_field_count,
+            fields: fc
+                .fields
+                .as_ref()
+                .map(|cols| cols.iter().map(|c| Some(raw_col_from_config(c))).collect()),
+        }),
         quoting: config.quoting,
         map_by_header: config.map_by_header,
+        unique_keys: config.unique_keys.clone(),
+        cross_field_rules: config.cross_field_rules.clone(),
         validation_configs: Some(
             config
                 .validation_configs
                 .iter()
-                .map(|c| {
-                    Some(RawValidationConfig {
-                        name: Some(c.name.clone()),
-                        kind: Some(c.kind.clone()),
-                        index: c.index,
-                        is_nullable: c.is_nullable,
-                        min_length: c.min_length,
-                        max_length: c.max_length,
-                        allowed_values: c.allowed_values.clone(),
-                        formats: c.formats.clone(),
-                        error_message: c.error_message.clone(),
-                    })
-                })
+                .map(|c| Some(raw_col_from_config(c)))
                 .collect(),
         ),
     };
@@ -429,6 +482,24 @@ pub fn validate_file_config(config: &FileConfig) -> Vec<String> {
     match validate_raw_file_config_all(raw) {
         Ok(_) => Vec::new(),
         Err(errors) => errors,
+    }
+}
+
+fn raw_col_from_config(c: &ValidationConfig) -> RawValidationConfig {
+    RawValidationConfig {
+        name: Some(c.name.clone()),
+        kind: Some(c.kind.clone()),
+        index: c.index,
+        is_nullable: c.is_nullable,
+        min_length: c.min_length,
+        max_length: c.max_length,
+        allowed_values: c.allowed_values.clone(),
+        formats: c.formats.clone(),
+        pattern: c.pattern.clone(),
+        min: c.min.clone(),
+        max: c.max.clone(),
+        unique: c.unique,
+        error_message: c.error_message.clone(),
     }
 }
 
@@ -486,133 +557,124 @@ fn validate_raw_file_config_all(raw: RawFileConfig) -> Result<FileConfig, Vec<St
         errors.push("'mapByHeader' requires 'headerLine' to be true.".to_string());
     }
 
+    if raw.footer_config.is_some() && !raw.has_footer {
+        errors.push("'footerConfig' requires 'hasFooter' to be true.".to_string());
+    }
+
+    let default_date_formats: Vec<String> = DEFAULT_DATE_FORMATS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let default_datetime_formats: Vec<String> = DEFAULT_DATETIME_FORMATS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
     let mut validation_configs = Vec::new();
+    let mut known_column_names = HashSet::new();
     match raw.validation_configs {
         None => errors.push("'validationConfigs' is required.".to_string()),
         Some(raw_cols) => {
-            validation_configs.reserve(raw_cols.len());
-            let mut seen_indices = HashSet::with_capacity(raw_cols.len());
-            let mut seen_names = HashSet::with_capacity(raw_cols.len());
-            let col_count = raw_cols.len();
-            let mut had_null_entry = false;
+            let (cols, col_errors, names) = validate_raw_columns(
+                raw_cols,
+                true,
+                &default_date_formats,
+                &default_datetime_formats,
+                "",
+            );
+            validation_configs = cols;
+            errors.extend(col_errors);
+            known_column_names = names;
+        }
+    }
 
-            for (i, maybe_col) in raw_cols.into_iter().enumerate() {
-                let Some(col) = maybe_col else {
-                    had_null_entry = true;
-                    errors.push(format!("validationConfig entry {i} is null."));
-                    continue;
-                };
-
-                let name = match col.name.filter(|n| !n.trim().is_empty()) {
-                    Some(n) => {
-                        let norm_name = n.trim().to_lowercase();
-                        if !seen_names.insert(norm_name) {
-                            errors.push(format!("duplicate column name '{n}'."));
-                        }
-                        n
-                    }
-                    None => {
-                        errors.push(format!(
-                            "column at index {} (entry {i}) is missing 'name'.",
-                            col.index
-                        ));
-                        String::new()
-                    }
-                };
-                let label = if name.is_empty() {
-                    format!("#{i}")
-                } else {
-                    name.clone()
-                };
-
-                let kind = match col.kind.filter(|t| !t.trim().is_empty()) {
-                    Some(t) => {
-                        if !is_supported_type(&t) {
-                            errors.push(format!(
-                                "column '{label}' has unsupported type '{t}'. Supported types: {}.",
-                                SUPPORTED_TYPES.join(", ")
-                            ));
-                        }
-                        t
-                    }
-                    None => {
-                        errors.push(format!(
-                            "column '{label}' at index {} is missing 'type'.",
-                            col.index
-                        ));
-                        String::new()
-                    }
-                };
-
-                if col.index < 0 {
+    let footer_config = match raw.footer_config {
+        None => None,
+        Some(fc) => {
+            if let Some(ref pat) = fc.pattern {
+                if pat.is_empty() {
+                    errors.push("'footerConfig.pattern' cannot be empty.".to_string());
+                } else if let Err(err) = Regex::new(pat) {
                     errors.push(format!(
-                        "column '{label}' has negative index {}.",
-                        col.index
-                    ));
-                } else if !seen_indices.insert(col.index) {
-                    errors.push(format!(
-                        "duplicate column index {} on column '{label}'.",
-                        col.index
+                        "'footerConfig.pattern' has invalid regex '{pat}': {err}."
                     ));
                 }
-
-                if let Some(min_len) = col.min_length
-                    && min_len < 0
-                {
-                    errors.push(format!(
-                        "column '{label}' has negative minLength ({min_len})."
-                    ));
-                }
-
-                if let Some(max_len) = col.max_length
-                    && max_len < 0
-                {
-                    errors.push(format!(
-                        "column '{label}' has negative maxLength ({max_len})."
-                    ));
-                }
-
-                if let (Some(min_len), Some(max_len)) = (col.min_length, col.max_length)
-                    && min_len > max_len
-                {
-                    errors.push(format!(
-                        "column '{label}' has minLength ({min_len}) > maxLength ({max_len})."
-                    ));
-                }
-
-                if let Some(ref fmts) = col.formats {
-                    for fmt in fmts {
-                        if fmt.trim().is_empty() || !is_valid_dotnet_format(fmt) {
-                            errors.push(format!(
-                                "column '{label}' has invalid date/time format '{fmt}'."
-                            ));
-                        }
-                    }
-                }
-
-                validation_configs.push(ValidationConfig {
-                    name,
-                    kind,
-                    index: col.index,
-                    is_nullable: col.is_nullable,
-                    min_length: col.min_length,
-                    max_length: col.max_length,
-                    allowed_values: col.allowed_values,
-                    formats: col.formats,
-                    error_message: col.error_message,
-                });
             }
-
-            if !had_null_entry && col_count > 0 {
-                for expected_idx in 0..(col_count as i32) {
-                    if !seen_indices.contains(&expected_idx) {
-                        errors.push(format!(
-                            "column indices must be contiguous starting at 0 (expected 0..={}; missing index {expected_idx}).",
-                            col_count - 1
-                        ));
-                        break;
-                    }
+            if let Some(idx) = fc.record_count_field_index
+                && idx < 0
+            {
+                errors.push(format!(
+                    "'footerConfig.recordCountFieldIndex' cannot be negative ({idx})."
+                ));
+            }
+            let fields = match fc.fields {
+                None => None,
+                Some(raw_footer_cols) => {
+                    let (cols, col_errors, _) = validate_raw_columns(
+                        raw_footer_cols,
+                        false,
+                        &default_date_formats,
+                        &default_datetime_formats,
+                        "footer ",
+                    );
+                    errors.extend(col_errors);
+                    Some(cols)
                 }
+            };
+            Some(FooterConfig {
+                prefix: fc.prefix,
+                pattern: fc.pattern,
+                record_count_field_index: fc.record_count_field_index,
+                count_includes_header: fc.count_includes_header,
+                count_includes_footer: fc.count_includes_footer,
+                expected_field_count: fc.expected_field_count,
+                fields,
+            })
+        }
+    };
+
+    if let Some(ref groups) = raw.unique_keys {
+        for (gi, group) in groups.iter().enumerate() {
+            if group.is_empty() {
+                errors.push(format!("'uniqueKeys[{gi}]' cannot be empty."));
+                continue;
+            }
+            for col_name in group {
+                let norm = col_name.trim().to_lowercase();
+                if norm.is_empty() || !known_column_names.contains(&norm) {
+                    errors.push(format!(
+                        "'uniqueKeys[{gi}]' references unknown column '{col_name}'."
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(ref cf_rules) = raw.cross_field_rules {
+        for (ri, rule) in cf_rules.iter().enumerate() {
+            let left_norm = rule.left_column.trim().to_lowercase();
+            let right_norm = rule.right_column.trim().to_lowercase();
+            if left_norm.is_empty() {
+                errors.push(format!("'crossFieldRules[{ri}].leftColumn' is required."));
+            } else if !known_column_names.contains(&left_norm) {
+                errors.push(format!(
+                    "'crossFieldRules[{ri}].leftColumn' references unknown column '{}'.",
+                    rule.left_column
+                ));
+            }
+            if right_norm.is_empty() {
+                errors.push(format!("'crossFieldRules[{ri}].rightColumn' is required."));
+            } else if !known_column_names.contains(&right_norm) {
+                errors.push(format!(
+                    "'crossFieldRules[{ri}].rightColumn' references unknown column '{}'.",
+                    rule.right_column
+                ));
+            }
+            if !left_norm.is_empty() && left_norm == right_norm {
+                errors.push(format!(
+                    "'crossFieldRules[{ri}]' cannot compare column '{}' to itself.",
+                    rule.left_column
+                ));
             }
         }
     }
@@ -626,10 +688,217 @@ fn validate_raw_file_config_all(raw: RawFileConfig) -> Result<FileConfig, Vec<St
         delimiter,
         header_line: raw.header_line,
         has_footer: raw.has_footer,
+        footer_config,
         quoting: raw.quoting,
         map_by_header: raw.map_by_header,
+        unique_keys: raw.unique_keys,
+        cross_field_rules: raw.cross_field_rules,
         validation_configs,
     })
+}
+
+fn validate_raw_columns(
+    raw_cols: Vec<Option<RawValidationConfig>>,
+    require_contiguous: bool,
+    default_date_formats: &[String],
+    default_datetime_formats: &[String],
+    scope_prefix: &str,
+) -> (Vec<ValidationConfig>, Vec<String>, HashSet<String>) {
+    let mut errors = Vec::new();
+    let mut validation_configs = Vec::with_capacity(raw_cols.len());
+    let mut seen_indices = HashSet::with_capacity(raw_cols.len());
+    let mut seen_names = HashSet::with_capacity(raw_cols.len());
+    let col_count = raw_cols.len();
+    let mut had_null_entry = false;
+
+    for (i, maybe_col) in raw_cols.into_iter().enumerate() {
+        let Some(col) = maybe_col else {
+            had_null_entry = true;
+            errors.push(format!("{scope_prefix}validationConfig entry {i} is null."));
+            continue;
+        };
+
+        let name = match col.name.filter(|n| !n.trim().is_empty()) {
+            Some(n) => {
+                let norm_name = n.trim().to_lowercase();
+                if !seen_names.insert(norm_name) {
+                    errors.push(format!("duplicate {scope_prefix}column name '{n}'."));
+                }
+                n
+            }
+            None => {
+                errors.push(format!(
+                    "{scope_prefix}column at index {} (entry {i}) is missing 'name'.",
+                    col.index
+                ));
+                String::new()
+            }
+        };
+        let label = if name.is_empty() {
+            format!("#{i}")
+        } else {
+            name.clone()
+        };
+
+        let kind = match col.kind.filter(|t| !t.trim().is_empty()) {
+            Some(t) => {
+                if !is_supported_type(&t) {
+                    errors.push(format!(
+                        "{scope_prefix}column '{label}' has unsupported type '{t}'. Supported types: {}.",
+                        SUPPORTED_TYPES.join(", ")
+                    ));
+                }
+                t
+            }
+            None => {
+                errors.push(format!(
+                    "{scope_prefix}column '{label}' at index {} is missing 'type'.",
+                    col.index
+                ));
+                String::new()
+            }
+        };
+
+        if col.index < 0 {
+            errors.push(format!(
+                "{scope_prefix}column '{label}' has negative index {}.",
+                col.index
+            ));
+        } else if !seen_indices.insert(col.index) {
+            errors.push(format!(
+                "duplicate {scope_prefix}column index {} on column '{label}'.",
+                col.index
+            ));
+        }
+
+        if let Some(min_len) = col.min_length
+            && min_len < 0
+        {
+            errors.push(format!(
+                "{scope_prefix}column '{label}' has negative minLength ({min_len})."
+            ));
+        }
+
+        if let Some(max_len) = col.max_length
+            && max_len < 0
+        {
+            errors.push(format!(
+                "{scope_prefix}column '{label}' has negative maxLength ({max_len})."
+            ));
+        }
+
+        if let (Some(min_len), Some(max_len)) = (col.min_length, col.max_length)
+            && min_len > max_len
+        {
+            errors.push(format!(
+                "{scope_prefix}column '{label}' has minLength ({min_len}) > maxLength ({max_len})."
+            ));
+        }
+
+        if let Some(ref fmts) = col.formats {
+            for fmt in fmts {
+                if fmt.trim().is_empty() || !is_valid_dotnet_format(fmt) {
+                    errors.push(format!(
+                        "{scope_prefix}column '{label}' has invalid date/time format '{fmt}'."
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref pat) = col.pattern {
+            if pat.is_empty() {
+                errors.push(format!(
+                    "{scope_prefix}column '{label}' has empty regex pattern."
+                ));
+            } else if let Err(err) = Regex::new(pat) {
+                errors.push(format!(
+                    "{scope_prefix}column '{label}' has invalid regex pattern '{pat}': {err}."
+                ));
+            }
+        }
+
+        if (col.min.is_some() || col.max.is_some()) && !kind.is_empty() && is_supported_type(&kind)
+        {
+            if !is_range_supported_type(&kind) {
+                errors.push(format!(
+                    "{scope_prefix}column '{label}' of type '{kind}' does not support min/max range bounds."
+                ));
+            } else {
+                let formats = col.formats.as_deref();
+                let parsed_min = col.min.as_deref().and_then(|s| {
+                    let parsed = parse_comparable_value(
+                        s,
+                        &kind,
+                        formats,
+                        default_date_formats,
+                        default_datetime_formats,
+                        true,
+                    );
+                    if parsed.is_none() {
+                        errors.push(format!(
+                            "{scope_prefix}column '{label}' has invalid min bound '{s}' for type '{kind}'."
+                        ));
+                    }
+                    parsed
+                });
+                let parsed_max = col.max.as_deref().and_then(|s| {
+                    let parsed = parse_comparable_value(
+                        s,
+                        &kind,
+                        formats,
+                        default_date_formats,
+                        default_datetime_formats,
+                        true,
+                    );
+                    if parsed.is_none() {
+                        errors.push(format!(
+                            "{scope_prefix}column '{label}' has invalid max bound '{s}' for type '{kind}'."
+                        ));
+                    }
+                    parsed
+                });
+                if let (Some(lo), Some(hi)) = (parsed_min, parsed_max)
+                    && matches!(lo.partial_cmp_same(&hi), Some(std::cmp::Ordering::Greater))
+                {
+                    errors.push(format!(
+                        "{scope_prefix}column '{label}' has min ({}) > max ({}).",
+                        col.min.as_deref().unwrap_or(""),
+                        col.max.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+        }
+
+        validation_configs.push(ValidationConfig {
+            name,
+            kind,
+            index: col.index,
+            is_nullable: col.is_nullable,
+            min_length: col.min_length,
+            max_length: col.max_length,
+            allowed_values: col.allowed_values,
+            formats: col.formats,
+            pattern: col.pattern,
+            min: col.min,
+            max: col.max,
+            unique: col.unique,
+            error_message: col.error_message,
+        });
+    }
+
+    if require_contiguous && !had_null_entry && col_count > 0 {
+        for expected_idx in 0..(col_count as i32) {
+            if !seen_indices.contains(&expected_idx) {
+                errors.push(format!(
+                    "column indices must be contiguous starting at 0 (expected 0..={}; missing index {expected_idx}).",
+                    col_count - 1
+                ));
+                break;
+            }
+        }
+    }
+
+    (validation_configs, errors, seen_names)
 }
 
 #[cfg(test)]
@@ -794,7 +1063,7 @@ mod tests {
             ),
             (
                 "BadType.json",
-                r#"{"fileType":"BadType","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"uuid","index":0}]}"#,
+                r#"{"fileType":"BadType","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"bogustype","index":0}]}"#,
             ),
             (
                 "NegLen.json",
@@ -957,8 +1226,11 @@ mod tests {
             delimiter: ",".into(),
             header_line: true,
             has_footer: false,
+            footer_config: None,
             quoting: true,
             map_by_header: true,
+            unique_keys: None,
+            cross_field_rules: None,
             validation_configs: vec![
                 ValidationConfig::new("Id", "int").with_index(0),
                 ValidationConfig::new("Created", "date")
@@ -973,10 +1245,13 @@ mod tests {
             delimiter: "::".into(),
             header_line: false,
             has_footer: false,
+            footer_config: None,
             quoting: true,
             map_by_header: true,
+            unique_keys: None,
+            cross_field_rules: None,
             validation_configs: vec![
-                ValidationConfig::new("", "uuid")
+                ValidationConfig::new("", "bogustype")
                     .with_index(0)
                     .with_min_length(Some(10))
                     .with_max_length(Some(5)),
@@ -1000,7 +1275,10 @@ mod tests {
                 .any(|e| e.contains("'mapByHeader' requires 'headerLine' to be true"))
         );
         assert!(errs.iter().any(|e| e.contains("missing 'name'")));
-        assert!(errs.iter().any(|e| e.contains("unsupported type 'uuid'")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("unsupported type 'bogustype'"))
+        );
         assert!(
             errs.iter()
                 .any(|e| e.contains("minLength (10) > maxLength (5)"))
@@ -1052,5 +1330,93 @@ mod tests {
         .unwrap();
         assert_eq!(ok.file_type, "ok");
         assert_eq!(ok.delimiter, "\t");
+    }
+
+    #[test]
+    fn validates_new_rule_properties_footer_config_unique_keys_and_cross_field_rules() {
+        // Valid spec exercising new types, numeric min/max literals, pattern, footerConfig, uniqueKeys, crossFieldRules
+        let valid_json = r#"{
+            "fileType": "ledger",
+            "delimiter": "|",
+            "headerLine": true,
+            "hasFooter": true,
+            "footerConfig": {
+                "prefix": "TRL|",
+                "pattern": "^TRL\\|\\d+$",
+                "recordCountFieldIndex": 1,
+                "countIncludesHeader": false,
+                "countIncludesFooter": false,
+                "expectedFieldCount": 2,
+                "fields": [
+                    { "name": "Tag", "type": "string", "index": 0, "allowedValues": ["TRL"] },
+                    { "name": "Count", "type": "i64", "index": 1, "min": 0 }
+                ]
+            },
+            "uniqueKeys": [["EntryId"], ["StartDate", "Email"]],
+            "crossFieldRules": [
+                { "leftColumn": "StartDate", "operator": "<=", "rightColumn": "EndDate" }
+            ],
+            "validationConfigs": [
+                { "name": "EntryId", "type": "uuid", "index": 0, "unique": true },
+                { "name": "Email", "type": "email", "index": 1 },
+                { "name": "Code", "type": "string", "index": 2, "pattern": "^[A-Z]+$" },
+                { "name": "Amount", "type": "decimal", "index": 3, "min": 0, "max": "1000.50" },
+                { "name": "StartDate", "type": "date", "index": 4, "formats": ["yyyy-MM-dd"], "min": "2020-01-01" },
+                { "name": "EndDate", "type": "date", "index": 5, "formats": ["yyyy-MM-dd"] }
+            ]
+        }"#;
+        let cfg = parse_and_validate_spec_json(valid_json).unwrap();
+        assert!(cfg.has_footer);
+        assert!(cfg.footer_config.is_some());
+        assert_eq!(cfg.validation_configs[3].min.as_deref(), Some("0"));
+        assert_eq!(cfg.validation_configs[3].max.as_deref(), Some("1000.50"));
+        assert!(validate_file_config(&cfg).is_empty());
+
+        // Invalid combinations rejected
+        let invalid_json = r#"{
+            "fileType": "bad",
+            "delimiter": ",",
+            "headerLine": true,
+            "hasFooter": false,
+            "footerConfig": {
+                "pattern": "[broken",
+                "recordCountFieldIndex": -1
+            },
+            "uniqueKeys": [[], ["MissingCol"]],
+            "crossFieldRules": [
+                { "leftColumn": "Name", "operator": "eq", "rightColumn": "name" },
+                { "leftColumn": "UnknownA", "operator": "lt", "rightColumn": "UnknownB" }
+            ],
+            "validationConfigs": [
+                { "name": "Name", "type": "string", "index": 0, "pattern": "[bad", "min": "a" },
+                { "name": "Qty", "type": "int", "index": 1, "min": 10, "max": 2 }
+            ]
+        }"#;
+        let errs = parse_and_validate_spec_json(invalid_json).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("'footerConfig' requires 'hasFooter' to be true"))
+        );
+        assert!(errs.iter().any(|e| e.contains("footerConfig.pattern")));
+        assert!(errs.iter().any(|e| e.contains("recordCountFieldIndex")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("'uniqueKeys[0]' cannot be empty"))
+        );
+        assert!(errs.iter().any(|e| e.contains("MissingCol")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("cannot compare column 'Name' to itself"))
+        );
+        assert!(errs.iter().any(|e| e.contains("UnknownA")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid regex pattern '[bad'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("does not support min/max range bounds"))
+        );
+        assert!(errs.iter().any(|e| e.contains("min (10) > max (2)")));
     }
 }

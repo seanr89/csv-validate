@@ -312,6 +312,7 @@ mod tests {
             inbox_prefix: inbox.display().to_string(),
             outbox_prefix: temp.path().join("out").display().to_string(),
             storage_type: "File".into(),
+            ..Default::default()
         };
         let app = InteractiveApp::new(
             SpecificationSelector::from_directory(&spec_dir),
@@ -345,6 +346,7 @@ mod tests {
             inbox_prefix: inbox.display().to_string(),
             outbox_prefix: outbox.display().to_string(),
             storage_type: "File".into(),
+            ..Default::default()
         };
         let app = InteractiveApp::new(
             SpecificationSelector::from_directory(&spec_dir),

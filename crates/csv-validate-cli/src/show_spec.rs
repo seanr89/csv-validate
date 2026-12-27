@@ -232,8 +232,58 @@ pub fn format_template_text(entry: &TemplateEntry) -> String {
         ));
         out.push_str(&format!("Header Line: {}\n", desc.header_line));
         out.push_str(&format!("Has Footer:  {}\n", desc.has_footer));
+        if let Some(fc) = &desc.footer_config {
+            let mut details = Vec::new();
+            if let Some(prefix) = fc.prefix.as_deref().filter(|p| !p.is_empty()) {
+                details.push(format!("prefix='{prefix}'"));
+            }
+            if let Some(pat) = fc.pattern.as_deref().filter(|p| !p.is_empty()) {
+                details.push(format!("pattern=/{pat}/"));
+            }
+            if let Some(idx) = fc.record_count_field_index {
+                details.push(format!("recordCountFieldIndex={idx}"));
+            }
+            if fc.count_includes_header {
+                details.push("countIncludesHeader=true".to_string());
+            }
+            if fc.count_includes_footer {
+                details.push("countIncludesFooter=true".to_string());
+            }
+            if let Some(cnt) = fc.expected_field_count {
+                details.push(format!("expectedFieldCount={cnt}"));
+            }
+            if let Some(fields) = fc.fields.as_ref().filter(|f| !f.is_empty()) {
+                details.push(format!("fields={}", fields.len()));
+            }
+            if !details.is_empty() {
+                out.push_str(&format!("Footer Rule: {}\n", details.join(", ")));
+            }
+        }
         out.push_str(&format!("Quoting:     {}\n", desc.quoting));
         out.push_str(&format!("Map Header:  {}\n", desc.map_by_header));
+        if let Some(groups) = desc.unique_keys.as_ref().filter(|g| !g.is_empty()) {
+            let rendered = groups
+                .iter()
+                .map(|g| format!("[{}]", g.join(", ")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("Unique Keys: {rendered}\n"));
+        }
+        if let Some(rules) = desc.cross_field_rules.as_ref().filter(|r| !r.is_empty()) {
+            let rendered = rules
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} {} {}",
+                        r.left_column,
+                        r.operator.symbol(),
+                        r.right_column
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("Cross Field: {rendered}\n"));
+        }
 
         if let Some(summary) = &entry.summary {
             let types = if summary.types_breakdown.is_empty() {
@@ -295,11 +345,27 @@ pub fn format_template_text(entry: &TemplateEntry) -> String {
                         .filter(|f| !f.is_empty())
                         .map(|f| f.join(", "))
                         .unwrap_or_else(|| "-".to_string());
-                    let error_msg = c
-                        .error_message
-                        .as_deref()
-                        .filter(|m| !m.trim().is_empty())
-                        .unwrap_or("-");
+                    let mut note_parts = Vec::new();
+                    if c.unique {
+                        note_parts.push("unique".to_string());
+                    }
+                    if let Some(pat) = c.pattern.as_deref().filter(|p| !p.is_empty()) {
+                        note_parts.push(format!("pattern: /{pat}/"));
+                    }
+                    match (c.min.as_deref(), c.max.as_deref()) {
+                        (Some(lo), Some(hi)) => note_parts.push(format!("range: {lo}..={hi}")),
+                        (Some(lo), None) => note_parts.push(format!("range: >= {lo}")),
+                        (None, Some(hi)) => note_parts.push(format!("range: <= {hi}")),
+                        (None, None) => {}
+                    }
+                    if let Some(m) = c.error_message.as_deref().filter(|m| !m.trim().is_empty()) {
+                        note_parts.push(m.to_string());
+                    }
+                    let error_msg = if note_parts.is_empty() {
+                        "-".to_string()
+                    } else {
+                        note_parts.join(" | ")
+                    };
                     [
                         c.index.to_string(),
                         c.name.clone(),
@@ -308,7 +374,7 @@ pub fn format_template_text(entry: &TemplateEntry) -> String {
                         length,
                         allowed,
                         formats,
-                        error_msg.to_string(),
+                        error_msg,
                     ]
                 })
                 .collect();
