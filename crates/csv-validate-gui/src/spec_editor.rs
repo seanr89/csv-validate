@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use csv_validate_core::{
-    FileConfig, TemplateEntry, ValidationConfig, format_inferred_spec_json,
-    parse_and_validate_spec_json, validate_file_config,
+    CrossFieldRuleConfig, FileConfig, FooterConfig, TemplateEntry, ValidationConfig,
+    format_inferred_spec_json, parse_and_validate_spec_json, validate_file_config,
 };
 
 /// Active tab inside the Specification Template Editor.
@@ -30,6 +30,10 @@ pub struct ColumnDraft {
     pub max_length: String,
     pub allowed_values: String,
     pub formats: String,
+    pub pattern: Option<String>,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub unique: bool,
     pub error_message: String,
     pub expanded: bool,
 }
@@ -50,6 +54,10 @@ impl ColumnDraft {
             max_length: cfg.max_length.map(|v| v.to_string()).unwrap_or_default(),
             allowed_values,
             formats,
+            pattern: cfg.pattern.clone(),
+            min: cfg.min.clone(),
+            max: cfg.max.clone(),
+            unique: cfg.unique,
             error_message,
             expanded,
         }
@@ -100,6 +108,10 @@ impl ColumnDraft {
                 max_length,
                 allowed_values,
                 formats,
+                pattern: self.pattern.clone(),
+                min: self.min.clone(),
+                max: self.max.clone(),
+                unique: self.unique,
                 error_message,
             },
             parse_errors,
@@ -118,8 +130,11 @@ pub struct SpecEditorDraft {
     pub delimiter_input: String,
     pub header_line: bool,
     pub has_footer: bool,
+    pub footer_config: Option<FooterConfig>,
     pub quoting: bool,
     pub map_by_header: bool,
+    pub unique_keys: Option<Vec<Vec<String>>>,
+    pub cross_field_rules: Option<Vec<CrossFieldRuleConfig>>,
     pub columns: Vec<ColumnDraft>,
     pub raw_json: String,
     pub raw_dirty: bool,
@@ -175,8 +190,11 @@ impl SpecEditorDraft {
             delimiter_input: escape_delimiter(&cfg.delimiter),
             header_line: cfg.header_line,
             has_footer: cfg.has_footer,
+            footer_config: cfg.footer_config.clone(),
             quoting: cfg.quoting,
             map_by_header: cfg.map_by_header,
+            unique_keys: cfg.unique_keys.clone(),
+            cross_field_rules: cfg.cross_field_rules.clone(),
             columns,
             raw_json,
             raw_dirty: false,
@@ -203,8 +221,11 @@ impl SpecEditorDraft {
                 delimiter: desc.delimiter.clone(),
                 header_line: desc.header_line,
                 has_footer: desc.has_footer,
+                footer_config: desc.footer_config.clone(),
                 quoting: desc.quoting,
                 map_by_header: desc.map_by_header,
+                unique_keys: desc.unique_keys.clone(),
+                cross_field_rules: desc.cross_field_rules.clone(),
                 validation_configs: desc.columns.clone(),
             };
             return Self::from_file_config(&cfg, source_path, title);
@@ -225,8 +246,11 @@ impl SpecEditorDraft {
             delimiter_input: ",".into(),
             header_line: true,
             has_footer: false,
+            footer_config: None,
             quoting: false,
             map_by_header: false,
+            unique_keys: None,
+            cross_field_rules: None,
             columns: Vec::new(),
             raw_json,
             raw_dirty: true,
@@ -261,8 +285,11 @@ impl SpecEditorDraft {
             delimiter: self.delimiter_value(),
             header_line: self.header_line,
             has_footer: self.has_footer,
+            footer_config: self.footer_config.clone(),
             quoting: self.quoting,
             map_by_header: self.map_by_header,
+            unique_keys: self.unique_keys.clone(),
+            cross_field_rules: self.cross_field_rules.clone(),
             validation_configs,
         };
         (cfg, parse_errors)
@@ -381,8 +408,11 @@ impl SpecEditorDraft {
         self.delimiter_input = escape_delimiter(&cfg.delimiter);
         self.header_line = cfg.header_line;
         self.has_footer = cfg.has_footer;
+        self.footer_config = cfg.footer_config.clone();
         self.quoting = cfg.quoting;
         self.map_by_header = cfg.map_by_header;
+        self.unique_keys = cfg.unique_keys.clone();
+        self.cross_field_rules = cfg.cross_field_rules.clone();
 
         let mut sorted = cfg.validation_configs.clone();
         sorted.sort_by_key(|c| c.index);
@@ -438,6 +468,10 @@ impl SpecEditorDraft {
             max_length: String::new(),
             allowed_values: String::new(),
             formats: String::new(),
+            pattern: None,
+            min: None,
+            max: None,
+            unique: false,
             error_message: String::new(),
             expanded: true,
         });
@@ -680,7 +714,7 @@ mod tests {
         assert!(draft.json_parse_error.is_some());
 
         // Structurally valid JSON with semantic error switches to Form showing diagnostics
-        draft.raw_json = r#"{"fileType":"x","delimiter":",","headerLine":false,"mapByHeader":true,"validationConfigs":[{"name":"A","type":"uuid","index":0}]}"#.into();
+        draft.raw_json = r#"{"fileType":"x","delimiter":",","headerLine":false,"mapByHeader":true,"validationConfigs":[{"name":"A","type":"bogustype","index":0}]}"#.into();
         draft.on_raw_json_changed();
         assert!(!draft.can_save());
         draft.switch_tab(EditorTab::Form);
@@ -696,7 +730,7 @@ mod tests {
             draft
                 .validation_errors
                 .iter()
-                .any(|e| e.contains("unsupported type 'uuid'"))
+                .any(|e| e.contains("unsupported type 'bogustype'"))
         );
     }
 

@@ -189,8 +189,14 @@ pub fn format_inferred_spec_json(
         delimiter: &config.delimiter,
         header_line: config.header_line,
         has_footer: config.has_footer,
+        footer_config: config.footer_config.as_ref(),
         quoting: config.quoting,
         map_by_header: config.map_by_header,
+        unique_keys: config.unique_keys.as_deref().filter(|g| !g.is_empty()),
+        cross_field_rules: config
+            .cross_field_rules
+            .as_deref()
+            .filter(|r| !r.is_empty()),
         validation_configs: config
             .validation_configs
             .iter()
@@ -203,6 +209,10 @@ pub fn format_inferred_spec_json(
                 max_length: c.max_length,
                 allowed_values: c.allowed_values.as_deref().filter(|v| !v.is_empty()),
                 formats: c.formats.as_deref().filter(|f| !f.is_empty()),
+                pattern: c.pattern.as_deref().filter(|p| !p.is_empty()),
+                min: c.min.as_deref(),
+                max: c.max.as_deref(),
+                unique: c.unique,
                 error_message: c.error_message.as_deref().filter(|m| !m.trim().is_empty()),
             })
             .collect(),
@@ -230,10 +240,16 @@ struct SerializableFileConfig<'a> {
     header_line: bool,
     #[serde(skip_serializing_if = "is_false")]
     has_footer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    footer_config: Option<&'a crate::models::FooterConfig>,
     #[serde(skip_serializing_if = "is_false")]
     quoting: bool,
     #[serde(skip_serializing_if = "is_false")]
     map_by_header: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unique_keys: Option<&'a [Vec<String>]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cross_field_rules: Option<&'a [crate::models::CrossFieldRuleConfig]>,
     validation_configs: Vec<SerializableValidationConfig<'a>>,
 }
 
@@ -253,6 +269,14 @@ struct SerializableValidationConfig<'a> {
     allowed_values: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     formats: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    unique: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_message: Option<&'a str>,
 }

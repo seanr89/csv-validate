@@ -2,12 +2,41 @@ use std::cmp::Reverse;
 use std::fmt;
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The engine JSON schema version emitted and expected across CLI/GUI contracts.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 /// Alias for [`CURRENT_SCHEMA_VERSION`].
 pub const SUPPORTED_SCHEMA_VERSION: u32 = CURRENT_SCHEMA_VERSION;
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Deserializes an optional JSON string or number (integer/float) into `Option<String>`.
+pub(crate) fn deserialize_opt_string_or_number<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StringOrNumber {
+        String(String),
+        Number(serde_json::Number),
+    }
+
+    let opt = Option::<StringOrNumber>::deserialize(deserializer)?;
+    Ok(opt.map(|v| match v {
+        StringOrNumber::String(s) => s,
+        StringOrNumber::Number(n) => n.to_string(),
+    }))
+}
 
 /// Validation configuration for a single column in a delimited file specification.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +58,24 @@ pub struct ValidationConfig {
     pub allowed_values: Option<Vec<String>>,
     #[serde(default, alias = "Formats")]
     pub formats: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "Pattern")]
+    pub pattern: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "Min",
+        deserialize_with = "deserialize_opt_string_or_number"
+    )]
+    pub min: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "Max",
+        deserialize_with = "deserialize_opt_string_or_number"
+    )]
+    pub max: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false", alias = "Unique")]
+    pub unique: bool,
     #[serde(default, alias = "ErrorMessage")]
     pub error_message: Option<String>,
 }
@@ -76,6 +123,26 @@ impl ValidationConfig {
         self
     }
 
+    pub fn with_pattern(mut self, pattern: impl Into<String>) -> Self {
+        self.pattern = Some(pattern.into());
+        self
+    }
+
+    pub fn with_min(mut self, min: impl Into<String>) -> Self {
+        self.min = Some(min.into());
+        self
+    }
+
+    pub fn with_max(mut self, max: impl Into<String>) -> Self {
+        self.max = Some(max.into());
+        self
+    }
+
+    pub fn with_unique(mut self, unique: bool) -> Self {
+        self.unique = unique;
+        self
+    }
+
     pub fn with_error_message(mut self, error_message: impl Into<String>) -> Self {
         self.error_message = Some(error_message.into());
         self
@@ -89,11 +156,26 @@ impl ValidationConfig {
         } else {
             "required".into()
         });
+        if self.unique {
+            parts.push("unique".into());
+        }
         match (self.min_length, self.max_length) {
             (Some(min), Some(max)) => parts.push(format!("length {min}..={max}")),
             (Some(min), None) => parts.push(format!("length >= {min}")),
             (None, Some(max)) => parts.push(format!("length <= {max}")),
             (None, None) => {}
+        }
+        match (
+            self.min.as_deref().filter(|s| !s.trim().is_empty()),
+            self.max.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(min), Some(max)) => parts.push(format!("range {min}..={max}")),
+            (Some(min), None) => parts.push(format!("range >= {min}")),
+            (None, Some(max)) => parts.push(format!("range <= {max}")),
+            (None, None) => {}
+        }
+        if let Some(pattern) = self.pattern.as_deref().filter(|p| !p.is_empty()) {
+            parts.push(format!("pattern: /{pattern}/"));
         }
         if let Some(values) = self.allowed_values.as_ref().filter(|v| !v.is_empty()) {
             parts.push(format!("allowed: {}", values.join(", ")));
@@ -103,6 +185,92 @@ impl ValidationConfig {
         }
         parts.join(" · ")
     }
+}
+
+/// Optional validation constraints applied to the trailer/footer line when `hasFooter: true`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FooterConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "Pattern")]
+    pub pattern: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "RecordCountFieldIndex"
+    )]
+    pub record_count_field_index: Option<i32>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        alias = "CountIncludesHeader"
+    )]
+    pub count_includes_header: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        alias = "CountIncludesFooter"
+    )]
+    pub count_includes_footer: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ExpectedFieldCount"
+    )]
+    pub expected_field_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "Fields")]
+    pub fields: Option<Vec<ValidationConfig>>,
+}
+
+/// Comparison operator used in a [`CrossFieldRuleConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CrossFieldOperator {
+    #[serde(alias = "==", alias = "Eq")]
+    Eq,
+    #[serde(alias = "!=", alias = "Ne")]
+    Ne,
+    #[serde(alias = "<", alias = "Lt")]
+    Lt,
+    #[serde(alias = "<=", alias = "Lte")]
+    Lte,
+    #[serde(alias = ">", alias = "Gt")]
+    Gt,
+    #[serde(alias = ">=", alias = "Gte")]
+    Gte,
+}
+
+impl CrossFieldOperator {
+    /// Returns the symbolic representation of this operator (e.g. `<=`, `==`).
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Lte => "<=",
+            Self::Gt => ">",
+            Self::Gte => ">=",
+        }
+    }
+}
+
+/// Cross-column comparison invariant evaluated on each data row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossFieldRuleConfig {
+    #[serde(alias = "LeftColumn")]
+    pub left_column: String,
+    #[serde(alias = "Operator")]
+    pub operator: CrossFieldOperator,
+    #[serde(alias = "RightColumn")]
+    pub right_column: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "ErrorMessage"
+    )]
+    pub error_message: Option<String>,
 }
 
 /// Top-level file specification loaded from `*_Spec.json`.
@@ -117,10 +285,24 @@ pub struct FileConfig {
     pub header_line: bool,
     #[serde(default, alias = "HasFooter")]
     pub has_footer: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "FooterConfig"
+    )]
+    pub footer_config: Option<FooterConfig>,
     #[serde(default, alias = "Quoting")]
     pub quoting: bool,
     #[serde(default, alias = "MapByHeader")]
     pub map_by_header: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "UniqueKeys")]
+    pub unique_keys: Option<Vec<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "CrossFieldRules"
+    )]
+    pub cross_field_rules: Option<Vec<CrossFieldRuleConfig>>,
     #[serde(default, alias = "ValidationConfigs")]
     pub validation_configs: Vec<ValidationConfig>,
 }
@@ -137,8 +319,11 @@ impl FileConfig {
             delimiter: delimiter.into(),
             header_line,
             has_footer: false,
+            footer_config: None,
             quoting: false,
             map_by_header: false,
+            unique_keys: None,
+            cross_field_rules: None,
             validation_configs,
         }
     }
@@ -304,7 +489,7 @@ impl fmt::Display for Summary {
 }
 
 /// Pre-computed validation statistics emitted inside [`ValidationReport`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportStats {
     pub total_lines: u64,
@@ -313,6 +498,8 @@ pub struct ReportStats {
     pub invalid_lines: u64,
     pub field_errors: u64,
     pub header_valid: bool,
+    #[serde(default = "default_true")]
+    pub footer_valid: bool,
     pub pass_rate: f64,
     #[serde(default)]
     pub truncated: bool,
@@ -320,14 +507,41 @@ pub struct ReportStats {
     pub errors_by_field: IndexMap<String, u64>,
 }
 
+impl Default for ReportStats {
+    fn default() -> Self {
+        Self {
+            total_lines: 0,
+            data_lines: 0,
+            valid_lines: 0,
+            invalid_lines: 0,
+            field_errors: 0,
+            header_valid: false,
+            footer_valid: true,
+            pass_rate: 0.0,
+            truncated: false,
+            errors_by_field: IndexMap::new(),
+        }
+    }
+}
+
 impl ReportStats {
-    /// Derives aggregate statistics from line validation results.
+    /// Derives aggregate statistics from line validation results assuming no footer line.
     pub fn from_lines(lines: &[LineResult], header_line: bool) -> Self {
-        let data_lines_slice = if header_line && !lines.is_empty() {
-            &lines[1..]
-        } else {
-            lines
-        };
+        Self::from_lines_with_footer(lines, header_line, false)
+    }
+
+    /// Derives aggregate statistics from line validation results, optionally excluding
+    /// header and/or trailer/footer lines from `data_lines` and `pass_rate`.
+    pub fn from_lines_with_footer(
+        lines: &[LineResult],
+        header_line: bool,
+        has_footer: bool,
+    ) -> Self {
+        let physical: Vec<&LineResult> = lines.iter().filter(|l| l.line_count > 0).collect();
+
+        let header_count = usize::from(header_line && !physical.is_empty());
+        let footer_count = usize::from(has_footer && physical.len() > header_count);
+        let data_lines_slice = &physical[header_count..physical.len() - footer_count];
 
         let valid_data = data_lines_slice.iter().filter(|l| l.valid).count();
 
@@ -366,7 +580,9 @@ impl ReportStats {
 
         let valid_lines = lines.iter().filter(|l| l.valid).count() as u64;
         let invalid_lines = lines.iter().filter(|l| !l.valid).count() as u64;
-        let header_valid = !header_line || (!lines.is_empty() && lines[0].valid);
+        let header_valid = !header_line || (!physical.is_empty() && physical[0].valid);
+        let footer_valid =
+            !has_footer || (physical.len() > header_count && physical[physical.len() - 1].valid);
 
         Self {
             total_lines: lines.len() as u64,
@@ -375,6 +591,7 @@ impl ReportStats {
             invalid_lines,
             field_errors: failed_records.len() as u64,
             header_valid,
+            footer_valid,
             pass_rate,
             truncated: false,
             errors_by_field,
@@ -473,10 +690,16 @@ pub struct SpecDescriptor {
     pub header_line: bool,
     #[serde(default)]
     pub has_footer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer_config: Option<FooterConfig>,
     #[serde(default)]
     pub quoting: bool,
     #[serde(default)]
     pub map_by_header: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique_keys: Option<Vec<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_field_rules: Option<Vec<CrossFieldRuleConfig>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -502,8 +725,11 @@ impl SpecDescriptor {
             delimiter: cfg.delimiter.clone(),
             header_line: cfg.header_line,
             has_footer: cfg.has_footer,
+            footer_config: cfg.footer_config.clone(),
             quoting: cfg.quoting,
             map_by_header: cfg.map_by_header,
+            unique_keys: cfg.unique_keys.clone(),
+            cross_field_rules: cfg.cross_field_rules.clone(),
             source_file,
             source_path,
             columns,
@@ -543,6 +769,12 @@ pub struct TemplateSummary {
     pub length_constrained_count: usize,
     pub enum_constrained_count: usize,
     pub format_constrained_count: usize,
+    #[serde(default)]
+    pub pattern_constrained_count: usize,
+    #[serde(default)]
+    pub range_constrained_count: usize,
+    #[serde(default)]
+    pub unique_constrained_count: usize,
     pub custom_error_message_count: usize,
     pub types_breakdown: IndexMap<String, usize>,
 }
@@ -555,6 +787,9 @@ impl TemplateSummary {
         let mut length_constrained_count = 0usize;
         let mut enum_constrained_count = 0usize;
         let mut format_constrained_count = 0usize;
+        let mut pattern_constrained_count = 0usize;
+        let mut range_constrained_count = 0usize;
+        let mut unique_constrained_count = 0usize;
         let mut custom_error_message_count = 0usize;
         let mut raw_types: IndexMap<String, usize> = IndexMap::new();
 
@@ -572,6 +807,15 @@ impl TemplateSummary {
             }
             if col.formats.as_ref().is_some_and(|f| !f.is_empty()) {
                 format_constrained_count += 1;
+            }
+            if col.pattern.as_deref().is_some_and(|p| !p.is_empty()) {
+                pattern_constrained_count += 1;
+            }
+            if col.min.is_some() || col.max.is_some() {
+                range_constrained_count += 1;
+            }
+            if col.unique {
+                unique_constrained_count += 1;
             }
             if col
                 .error_message
@@ -595,14 +839,22 @@ impl TemplateSummary {
             length_constrained_count,
             enum_constrained_count,
             format_constrained_count,
+            pattern_constrained_count,
+            range_constrained_count,
+            unique_constrained_count,
             custom_error_message_count,
             types_breakdown,
         }
     }
 
-    /// Total number of columns carrying length, enum, or format constraints.
+    /// Total number of columns carrying length, enum, format, pattern, range, or unique constraints.
     pub fn total_constrained_rules(&self) -> usize {
-        self.length_constrained_count + self.enum_constrained_count + self.format_constrained_count
+        self.length_constrained_count
+            + self.enum_constrained_count
+            + self.format_constrained_count
+            + self.pattern_constrained_count
+            + self.range_constrained_count
+            + self.unique_constrained_count
     }
 }
 

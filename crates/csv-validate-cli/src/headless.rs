@@ -23,7 +23,7 @@ pub const USAGE: &str = "\
 Headless usage:
   csv-validate --list-specs [--all] [--format json|text] [--spec-dir <dir>] [--output <path>]
   csv-validate show-spec <fileType> [--spec-dir <dir>] [--format text|json] [--output <path>]
-  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
+  csv-validate --spec <fileType> --file <path> [--spec-dir <dir>] [--config <path>] [--output <path>] [--max-errors <N>] [--quoting] [--map-by-header]
   csv-validate init-spec --file <sample.csv> [--file-type <name>] [--delimiter <str>] [--no-header] [--quoting] [--max-rows <N>] [--no-length-bounds] [--nullable-default] [--infer-allowed-values <N>] [--map-by-header] [--has-footer] [--edit] [--output <path>]
 
 Exit codes: 0 = all lines valid, 1 = validation errors found, 2 = usage or runtime error.";
@@ -89,7 +89,7 @@ pub struct CliArgs {
     #[arg(long)]
     pub map_by_header: bool,
 
-    /// Optional path to appsettings.json configuration for interactive mode.
+    /// Optional path to appsettings.json or TOML configuration file.
     #[arg(long, value_name = "path")]
     pub config: Option<PathBuf>,
 
@@ -178,6 +178,13 @@ impl HeadlessOptions {
                 "--spec-dir" => {
                     options.spec_directory =
                         read_value(&args, &mut i, "--spec-dir", &mut options.error);
+                }
+                "--config" => {
+                    // Handled separately in main.rs for both interactive and headless modes;
+                    // skip its value so it is not misread as another flag.
+                    if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                        i += 1;
+                    }
                 }
                 "--output" => {
                     options.output_path = read_value(&args, &mut i, "--output", &mut options.error);

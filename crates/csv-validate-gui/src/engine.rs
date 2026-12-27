@@ -435,7 +435,7 @@ mod tests {
             // empty column name
             r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"  ","type":"string","index":0}]}"#,
             // unsupported type
-            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"uuid","index":0}]}"#,
+            r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"bogustype","index":0}]}"#,
             // minLength > maxLength
             r#"{"fileType":"t","delimiter":",","headerLine":true,"validationConfigs":[{"name":"A","type":"string","index":0,"minLength":10,"maxLength":2}]}"#,
             // invalid date format

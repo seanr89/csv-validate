@@ -271,6 +271,7 @@ fn validation_report_round_trips_through_serde_json() {
             invalid_lines: 1,
             field_errors: 1,
             header_valid: true,
+            footer_valid: true,
             pass_rate: 50.0,
             truncated: false,
             errors_by_field: [("Balance".to_string(), 1)].into_iter().collect(),
@@ -850,4 +851,156 @@ fn infer_spec_round_trips_shipped_fixtures_and_passes_selector_and_validator() {
         assert!(stats.header_valid, "{name} header should be valid");
         assert_eq!(stats.invalid_lines, 0, "{name} should have 0 invalid lines");
     }
+}
+
+#[test]
+fn end_to_end_footer_regex_range_types_uniqueness_cross_field_and_custom_file_rule() {
+    use csv_validate_core::{
+        CrossFieldOperator, CrossFieldRuleConfig, FileRule, FileRuleState, FooterConfig,
+        LineResult, RecordResult, RowContext,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct MinRowCountRule {
+        min_rows: u64,
+    }
+    struct MinRowCountState {
+        min_rows: u64,
+        observed: AtomicU64,
+    }
+    impl FileRule for MinRowCountRule {
+        fn create_state(&self, _file_config: &FileConfig) -> Box<dyn FileRuleState> {
+            Box::new(MinRowCountState {
+                min_rows: self.min_rows,
+                observed: AtomicU64::new(0),
+            })
+        }
+    }
+    impl FileRuleState for MinRowCountState {
+        fn on_row(&mut self, _row: &RowContext<'_>) -> Vec<RecordResult> {
+            self.observed.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        }
+        fn finish(&mut self, data_row_count: u64, _file_config: &FileConfig) -> Vec<LineResult> {
+            let seen = self.observed.load(Ordering::Relaxed);
+            assert_eq!(seen, data_row_count);
+            if data_row_count < self.min_rows {
+                let mut lr = LineResult::new(
+                    0,
+                    false,
+                    Some(format!(
+                        "Expected at least {} data rows, found {data_row_count}.",
+                        self.min_rows
+                    )),
+                );
+                lr.add_record_result(Some(RecordResult::line(
+                    0,
+                    "rowCount",
+                    false,
+                    lr.message.clone(),
+                )));
+                vec![lr]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let mut spec = FileConfig::new(
+        "settlements",
+        "|",
+        true,
+        vec![
+            ValidationConfig::new("SettlementId", "uuid")
+                .with_index(0)
+                .with_unique(true),
+            ValidationConfig::new("SeqNum", "long")
+                .with_index(1)
+                .with_min("1"),
+            ValidationConfig::new("ContactEmail", "email").with_index(2),
+            ValidationConfig::new("Code", "string")
+                .with_index(3)
+                .with_pattern(r"^SET-[0-9]{2}$"),
+            ValidationConfig::new("Amount", "decimal")
+                .with_index(4)
+                .with_min("0.01")
+                .with_max("500.00"),
+            ValidationConfig::new("StartDate", "date")
+                .with_index(5)
+                .with_formats(vec!["yyyy-MM-dd".into()]),
+            ValidationConfig::new("EndDate", "date")
+                .with_index(6)
+                .with_formats(vec!["yyyy-MM-dd".into()]),
+        ],
+    );
+    spec.has_footer = true;
+    spec.map_by_header = true;
+    spec.footer_config = Some(FooterConfig {
+        prefix: Some("TRL|".into()),
+        record_count_field_index: Some(1),
+        ..Default::default()
+    });
+    spec.cross_field_rules = Some(vec![CrossFieldRuleConfig {
+        left_column: "StartDate".into(),
+        operator: CrossFieldOperator::Lte,
+        right_column: "EndDate".into(),
+        error_message: Some("StartDate must precede EndDate.".into()),
+    }]);
+
+    let dir = tempfile::tempdir().unwrap();
+    // Columns reordered in file to exercise mapByHeader + RowContext mapping
+    let csv = write_temp_file(
+        &dir,
+        "settlements.csv",
+        "EndDate|StartDate|Amount|Code|ContactEmail|SeqNum|SettlementId\n\
+         2025-01-10|2025-01-01|100.00|SET-01|a@example.com|9000000000|550e8400-e29b-41d4-a716-446655440000\n\
+         2025-01-01|2025-01-05|999.00|BAD|not-email|0|550e8400-e29b-41d4-a716-446655440000\n\
+         TRL|2\n",
+    );
+
+    let svc = ValidatorService::new().with_file_rule(Box::new(MinRowCountRule { min_rows: 3 }));
+    let rep = svc.validate_file_report(&csv, &spec).unwrap();
+    let stats = rep.stats.unwrap();
+    assert_eq!(stats.data_lines, 2);
+    assert!(stats.header_valid);
+    assert!(stats.footer_valid);
+    // Line 3 (data errors) + line 0 (MinRowCountRule::finish)
+    assert_eq!(stats.invalid_lines, 2);
+    assert!(stats.errors_by_field.contains_key("SettlementId"));
+    assert!(stats.errors_by_field.contains_key("SeqNum"));
+    assert!(stats.errors_by_field.contains_key("ContactEmail"));
+    assert!(stats.errors_by_field.contains_key("Code"));
+    assert!(stats.errors_by_field.contains_key("Amount"));
+    assert!(stats.errors_by_field.contains_key("StartDate"));
+    assert!(stats.errors_by_field.contains_key("(line)"));
+}
+
+#[test]
+fn validator_service_with_custom_default_date_formats() {
+    let spec = FileConfig::new(
+        "compact_dates",
+        ",",
+        true,
+        vec![
+            ValidationConfig::new("D", "date").with_index(0),
+            ValidationConfig::new("DT", "datetime").with_index(1),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let csv = write_temp_file(&dir, "dates.csv", "D,DT\n20250518,20250518 143000\n");
+
+    // Default service rejects compact format
+    let default_rep = ValidatorService::new()
+        .validate_file_report(&csv, &spec)
+        .unwrap();
+    assert_eq!(default_rep.stats.unwrap().invalid_lines, 1);
+
+    // Configured service accepts compact format
+    let custom_rep = ValidatorService::with_default_formats(
+        Some(vec!["yyyyMMdd".into()]),
+        Some(vec!["yyyyMMdd HHmmss".into()]),
+    )
+    .validate_file_report(&csv, &spec)
+    .unwrap();
+    assert_eq!(custom_rep.stats.unwrap().invalid_lines, 0);
 }

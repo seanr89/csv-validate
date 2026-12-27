@@ -7,9 +7,7 @@ use csv_validate_cli::init_spec::run_init_spec;
 use csv_validate_cli::interactive::{InteractiveApp, TerminalPrompter};
 use csv_validate_cli::settings::load_run_settings;
 use csv_validate_cli::show_spec::run_show_spec;
-use csv_validate_core::{
-    FileWriter, SpecificationSelector, ValidatorService, resolve_specifications_directory,
-};
+use csv_validate_core::{FileWriter, SpecificationSelector, resolve_specifications_directory};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,13 +59,22 @@ fn main() {
         return;
     }
 
+    let config_path = extract_config_path(&args);
+    let run_settings = load_run_settings(config_path.as_deref());
+    let validator_service = match run_settings.build_validator_service() {
+        Ok(svc) => svc,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(csv_validate_cli::headless::EXIT_ERROR);
+        }
+    };
+
     let options = HeadlessOptions::parse(&args);
 
     if options.is_headless() {
         let resolved_dir =
             resolve_specifications_directory(options.spec_directory.as_deref().map(Path::new));
         let selector = SpecificationSelector::from_directory(&resolved_dir);
-        let validator_service = ValidatorService::new();
 
         let stdout = io::stdout();
         let stderr = io::stderr();
@@ -85,16 +92,9 @@ fn main() {
         std::process::exit(exit_code);
     }
 
-    let config_path = extract_config_path(&args);
-    let run_settings = load_run_settings(config_path.as_deref());
     let resolved_dir = resolve_specifications_directory(None);
     let selector = SpecificationSelector::from_directory(&resolved_dir);
-    let app = InteractiveApp::new(
-        selector,
-        ValidatorService::new(),
-        FileWriter::new(),
-        run_settings,
-    );
+    let app = InteractiveApp::new(selector, validator_service, FileWriter::new(), run_settings);
 
     let mut prompter = TerminalPrompter::new();
     let stdout = io::stdout();

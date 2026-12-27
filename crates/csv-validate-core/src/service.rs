@@ -6,23 +6,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use regex::Regex;
+
+use crate::file_rules::{
+    CrossFieldFileRule, FileRule, FileRuleState, RowContext, UniqueKeyFileRule,
+};
 use crate::header_validator::{HeaderValidator, HeaderValidatorTrait, split_fields};
 use crate::models::{
     CURRENT_SCHEMA_VERSION, FileConfig, LineResult, RecordResult, ReportStats, Summary,
     ValidationConfig, ValidationOptions, ValidationProgress, ValidationReport,
 };
 use crate::rules::{
-    AllowedValuesFieldRule, FieldRule, LengthFieldRule, RequiredFieldRule, RuleMessageFormatter,
-    TypeFieldRule,
+    AllowedValuesFieldRule, FieldRule, LengthFieldRule, RangeFieldRule, RegexFieldRule,
+    RequiredFieldRule, RuleMessageFormatter, TypeFieldRule,
 };
 use crate::type_validator::{TypeValidator, TypeValidatorTrait};
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// Core validation engine orchestrating header checks and the [`FieldRule`] pipeline.
+/// Core validation engine orchestrating header checks, footer validation,
+/// the [`FieldRule`] pipeline, and file-level [`FileRule`] checks.
 pub struct ValidatorService {
     header_validator: Arc<dyn HeaderValidatorTrait>,
+    type_validator: Arc<dyn TypeValidatorTrait>,
     field_rules: Vec<Box<dyn FieldRule>>,
+    file_rules: Vec<Box<dyn FileRule>>,
 }
 
 impl Default for ValidatorService {
@@ -33,10 +41,24 @@ impl Default for ValidatorService {
 
 impl ValidatorService {
     /// Creates a [`ValidatorService`] wired with the standard [`TypeValidator`],
-    /// [`HeaderValidator`], and default 4-stage field rule pipeline.
+    /// [`HeaderValidator`], default 6-stage field rule pipeline, and default file rules.
     pub fn new() -> Self {
         Self::with_validators(
             Arc::new(TypeValidator::new()),
+            Arc::new(HeaderValidator::new()),
+        )
+    }
+
+    /// Creates a [`ValidatorService`] with custom default `date` and/or `datetime` formats.
+    pub fn with_default_formats(
+        date_formats: Option<Vec<String>>,
+        datetime_formats: Option<Vec<String>>,
+    ) -> Self {
+        Self::with_validators(
+            Arc::new(TypeValidator::with_default_formats(
+                date_formats,
+                datetime_formats,
+            )),
             Arc::new(HeaderValidator::new()),
         )
     }
@@ -50,7 +72,7 @@ impl ValidatorService {
     }
 
     /// Creates a [`ValidatorService`] with custom field rules; falls back to the
-    /// standard 4-stage pipeline if `custom_rules` is empty.
+    /// standard 6-stage pipeline if `custom_rules` is empty.
     pub fn with_custom_rules(
         type_validator: Arc<dyn TypeValidatorTrait>,
         header_validator: Arc<dyn HeaderValidatorTrait>,
@@ -61,16 +83,48 @@ impl ValidatorService {
                 Box::new(RequiredFieldRule),
                 Box::new(LengthFieldRule),
                 Box::new(AllowedValuesFieldRule),
-                Box::new(TypeFieldRule::new(type_validator)),
+                Box::new(TypeFieldRule::new(Arc::clone(&type_validator))),
+                Box::new(RegexFieldRule::new()),
+                Box::new(RangeFieldRule::new(Arc::clone(&type_validator))),
             ]
         } else {
             custom_rules
         };
 
+        let file_rules: Vec<Box<dyn FileRule>> = vec![
+            Box::new(UniqueKeyFileRule::new()),
+            Box::new(CrossFieldFileRule::new(Arc::clone(&type_validator))),
+        ];
+
         Self {
             header_validator,
+            type_validator,
             field_rules,
+            file_rules,
         }
+    }
+
+    /// Appends an additional [`FieldRule`] to this service's field rule pipeline.
+    pub fn with_field_rule(mut self, rule: Box<dyn FieldRule>) -> Self {
+        self.field_rules.push(rule);
+        self
+    }
+
+    /// Appends an additional [`FileRule`] to this service's file-level rule pipeline.
+    pub fn with_file_rule(mut self, rule: Box<dyn FileRule>) -> Self {
+        self.file_rules.push(rule);
+        self
+    }
+
+    /// Replaces this service's file-level rules with `rules`.
+    pub fn with_file_rules(mut self, rules: Vec<Box<dyn FileRule>>) -> Self {
+        self.file_rules = rules;
+        self
+    }
+
+    /// Returns the injected [`TypeValidatorTrait`].
+    pub fn type_validator(&self) -> &Arc<dyn TypeValidatorTrait> {
+        &self.type_validator
     }
 
     /// Validates `file_path` against `file_config`, optionally populating `summary`.
@@ -149,10 +203,28 @@ impl ValidatorService {
             return Ok((ctx.results, ctx.truncated));
         }
 
+        let mut file_rule_states: Vec<Box<dyn FileRuleState>> = self
+            .file_rules
+            .iter()
+            .map(|r| r.create_state(file_config))
+            .collect();
+
         if use_quoting {
-            self.process_quoted_stream(bom_reader, file_config, use_map_by_header, &mut ctx)?;
+            self.process_quoted_stream(
+                bom_reader,
+                file_config,
+                use_map_by_header,
+                &mut file_rule_states,
+                &mut ctx,
+            )?;
         } else {
-            self.process_unquoted_stream(bom_reader, file_config, use_map_by_header, &mut ctx)?;
+            self.process_unquoted_stream(
+                bom_reader,
+                file_config,
+                use_map_by_header,
+                &mut file_rule_states,
+                &mut ctx,
+            )?;
         }
 
         if ctx.results.is_empty() && !ctx.truncated {
@@ -201,7 +273,11 @@ impl ValidatorService {
         let duration_ms = started.elapsed().as_millis() as u64;
 
         populate_summary(Some(&mut summary), path, &lines, truncated);
-        let mut stats = ReportStats::from_lines(&lines, file_config.header_line);
+        let mut stats = ReportStats::from_lines_with_footer(
+            &lines,
+            file_config.header_line,
+            file_config.has_footer && !truncated,
+        );
         stats.truncated = truncated;
 
         Ok(ValidationReport {
@@ -223,12 +299,17 @@ impl ValidatorService {
         reader: BomStrippingReader<R>,
         file_config: &FileConfig,
         use_map_by_header: bool,
+        file_rule_states: &mut [Box<dyn FileRuleState>],
         ctx: &mut StreamContext<'_, '_>,
     ) -> io::Result<()> {
         let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
         let mut line_buf = String::with_capacity(256);
         let mut line_count: u64 = 0;
+        let mut last_non_blank_line: u64 = 0;
+        let mut header_seen = false;
+        let mut data_row_count: u64 = 0;
         let mut column_mapping: Option<ColumnMapping> = None;
+        let mut pending: Option<PendingUnquotedRow> = None;
 
         loop {
             if ctx.is_cancelled() {
@@ -251,33 +332,124 @@ impl ValidatorService {
                 continue;
             }
 
+            last_non_blank_line = line_count;
+
+            if is_header {
+                if ctx.reached_max_errors() {
+                    ctx.truncated = true;
+                    break;
+                }
+                header_seen = true;
+                let fields = split_fields(trimmed_eol, &file_config.delimiter);
+                if use_map_by_header {
+                    column_mapping = Some(ColumnMapping::from_header_fields(&fields, file_config));
+                }
+                let line_result = self.process_header_fields_with_mode(
+                    1,
+                    &fields,
+                    file_config,
+                    use_map_by_header,
+                );
+                ctx.push_result(line_result);
+                ctx.lines_processed += 1;
+                ctx.emit_progress();
+
+                if ctx.is_cancelled() {
+                    ctx.truncated = true;
+                    break;
+                }
+                continue;
+            }
+
+            if file_config.has_footer {
+                let next_pending = PendingUnquotedRow {
+                    line_num: line_count,
+                    raw_line: trimmed_eol.to_string(),
+                };
+                if let Some(prev) = pending.replace(next_pending) {
+                    if ctx.reached_max_errors() {
+                        ctx.truncated = true;
+                        break;
+                    }
+                    let line_result = self.process_data_line(
+                        prev.line_num,
+                        &prev.raw_line,
+                        file_config,
+                        column_mapping.as_ref(),
+                        file_rule_states,
+                    );
+                    data_row_count += 1;
+                    ctx.push_result(line_result);
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+
+                    if ctx.is_cancelled() {
+                        ctx.truncated = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+
             if ctx.reached_max_errors() {
                 ctx.truncated = true;
                 break;
             }
 
-            let line_result = if is_header {
-                let fields = split_fields(trimmed_eol, &file_config.delimiter);
-                if use_map_by_header {
-                    column_mapping = Some(ColumnMapping::from_header_fields(&fields, file_config));
-                }
-                self.process_header_fields_with_mode(1, &fields, file_config, use_map_by_header)
-            } else {
-                self.process_line(
-                    line_count,
-                    trimmed_eol,
-                    file_config,
-                    column_mapping.as_ref(),
-                )
-            };
+            let line_result = self.process_data_line(
+                line_count,
+                trimmed_eol,
+                file_config,
+                column_mapping.as_ref(),
+                file_rule_states,
+            );
+            data_row_count += 1;
             ctx.push_result(line_result);
-
             ctx.lines_processed += 1;
             ctx.emit_progress();
 
             if ctx.is_cancelled() {
                 ctx.truncated = true;
                 break;
+            }
+        }
+
+        if !ctx.truncated {
+            if file_config.has_footer {
+                if let Some(footer) = pending {
+                    let fields = split_fields(&footer.raw_line, &file_config.delimiter);
+                    let footer_result = self.validate_footer(
+                        footer.line_num,
+                        &footer.raw_line,
+                        &fields,
+                        data_row_count,
+                        file_config,
+                    );
+                    ctx.push_result(footer_result);
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+                } else if header_seen {
+                    let missing_line = last_non_blank_line + 1;
+                    let mut result =
+                        LineResult::new(missing_line, false, Some("Footer line is missing".into()));
+                    result.add_record_result(Some(RecordResult::line(
+                        missing_line,
+                        "",
+                        false,
+                        Some("Footer line is missing".into()),
+                    )));
+                    ctx.push_result(result);
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+                }
+            }
+
+            if !ctx.results.is_empty() {
+                for state in file_rule_states {
+                    for extra_line in state.finish(data_row_count, file_config) {
+                        ctx.push_result(extra_line);
+                    }
+                }
             }
         }
 
@@ -289,6 +461,7 @@ impl ValidatorService {
         reader: BomStrippingReader<R>,
         file_config: &FileConfig,
         use_map_by_header: bool,
+        file_rule_states: &mut [Box<dyn FileRuleState>],
         ctx: &mut StreamContext<'_, '_>,
     ) -> io::Result<()> {
         let delimiter_byte = file_config.delimiter.as_bytes()[0];
@@ -303,8 +476,10 @@ impl ValidatorService {
         let mut header_seen = false;
         let mut column_mapping: Option<ColumnMapping> = None;
         let mut any_record = false;
+        let mut data_row_count: u64 = 0;
         let mut last_line: u64 = 0;
         let mut last_err_byte: Option<u64> = None;
+        let mut pending: Option<PendingQuotedRow> = None;
 
         loop {
             if ctx.is_cancelled() {
@@ -330,33 +505,79 @@ impl ValidatorService {
                         continue;
                     }
 
-                    if ctx.reached_max_errors() {
-                        ctx.truncated = true;
-                        break;
-                    }
-
-                    let line_result = if is_header {
+                    if is_header {
+                        if ctx.reached_max_errors() {
+                            ctx.truncated = true;
+                            break;
+                        }
                         header_seen = true;
                         if use_map_by_header {
                             column_mapping =
                                 Some(ColumnMapping::from_header_fields(&fields, file_config));
                         }
-                        self.process_header_fields_with_mode(
+                        let line_result = self.process_header_fields_with_mode(
                             phys_line,
                             &fields,
                             file_config,
                             use_map_by_header,
-                        )
-                    } else {
-                        self.process_fields(
-                            phys_line,
-                            &fields,
-                            file_config,
-                            column_mapping.as_ref(),
-                        )
-                    };
-                    ctx.push_result(line_result);
+                        );
+                        ctx.push_result(line_result);
+                        ctx.lines_processed += 1;
+                        ctx.emit_progress();
 
+                        if ctx.is_cancelled() {
+                            ctx.truncated = true;
+                            break;
+                        }
+                        continue;
+                    }
+
+                    if file_config.has_footer {
+                        let next_pending = PendingQuotedRow {
+                            line_num: phys_line,
+                            fields: record.iter().map(str::to_string).collect(),
+                        };
+                        if let Some(prev) = pending.replace(next_pending) {
+                            if ctx.reached_max_errors() {
+                                ctx.truncated = true;
+                                break;
+                            }
+                            let field_refs: Vec<&str> =
+                                prev.fields.iter().map(String::as_str).collect();
+                            let line_result = self.process_data_fields(
+                                prev.line_num,
+                                &field_refs,
+                                file_config,
+                                column_mapping.as_ref(),
+                                file_rule_states,
+                            );
+                            data_row_count += 1;
+                            ctx.push_result(line_result);
+                            ctx.lines_processed += 1;
+                            ctx.emit_progress();
+
+                            if ctx.is_cancelled() {
+                                ctx.truncated = true;
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    if ctx.reached_max_errors() {
+                        ctx.truncated = true;
+                        break;
+                    }
+
+                    let line_result = self.process_data_fields(
+                        phys_line,
+                        &fields,
+                        file_config,
+                        column_mapping.as_ref(),
+                        file_rule_states,
+                    );
+                    data_row_count += 1;
+                    ctx.push_result(line_result);
                     ctx.lines_processed += 1;
                     ctx.emit_progress();
 
@@ -402,6 +623,47 @@ impl ValidatorService {
         if !any_record && !ctx.truncated {
             ctx.results
                 .push(LineResult::new(0, false, Some("File is empty".to_string())));
+            return Ok(());
+        }
+
+        if !ctx.truncated {
+            if file_config.has_footer {
+                if let Some(footer) = pending {
+                    let field_refs: Vec<&str> = footer.fields.iter().map(String::as_str).collect();
+                    let raw_line = footer.fields.join(&file_config.delimiter);
+                    let footer_result = self.validate_footer(
+                        footer.line_num,
+                        &raw_line,
+                        &field_refs,
+                        data_row_count,
+                        file_config,
+                    );
+                    ctx.push_result(footer_result);
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+                } else if header_seen {
+                    let missing_line = last_line + 1;
+                    let mut result =
+                        LineResult::new(missing_line, false, Some("Footer line is missing".into()));
+                    result.add_record_result(Some(RecordResult::line(
+                        missing_line,
+                        "",
+                        false,
+                        Some("Footer line is missing".into()),
+                    )));
+                    ctx.push_result(result);
+                    ctx.lines_processed += 1;
+                    ctx.emit_progress();
+                }
+            }
+
+            if !ctx.results.is_empty() {
+                for state in file_rule_states {
+                    for extra_line in state.finish(data_row_count, file_config) {
+                        ctx.push_result(extra_line);
+                    }
+                }
+            }
         }
 
         Ok(())
@@ -434,19 +696,243 @@ impl ValidatorService {
         }
     }
 
-    fn process_line(
+    fn process_data_line(
         &self,
         line_count: u64,
         line: &str,
         file_config: &FileConfig,
         column_mapping: Option<&ColumnMapping>,
+        file_rule_states: &mut [Box<dyn FileRuleState>],
     ) -> LineResult {
         if line.trim().is_empty() {
             return LineResult::new(line_count, false, Some("No fields found".into()));
         }
 
         let fields = split_fields(line, &file_config.delimiter);
-        self.process_fields(line_count, &fields, file_config, column_mapping)
+        self.process_data_fields(
+            line_count,
+            &fields,
+            file_config,
+            column_mapping,
+            file_rule_states,
+        )
+    }
+
+    fn process_data_fields(
+        &self,
+        line_count: u64,
+        fields: &[&str],
+        file_config: &FileConfig,
+        column_mapping: Option<&ColumnMapping>,
+        file_rule_states: &mut [Box<dyn FileRuleState>],
+    ) -> LineResult {
+        let mut result = self.process_fields(line_count, fields, file_config, column_mapping);
+
+        if !file_rule_states.is_empty() && !fields.is_empty() {
+            let max_cfg_idx = file_config
+                .validation_configs
+                .iter()
+                .map(|c| c.index)
+                .filter(|&i| i >= 0)
+                .max()
+                .map(|m| (m as usize) + 1)
+                .unwrap_or(0);
+            let mut values_by_config_index = vec![None; max_cfg_idx];
+            if let Some(mapping) = column_mapping {
+                for (file_idx, maybe_cfg_idx) in mapping.by_file_index.iter().enumerate() {
+                    if let Some(cfg_idx) = maybe_cfg_idx
+                        && let Some(val) = fields.get(file_idx).copied()
+                    {
+                        let target_idx = file_config.validation_configs[*cfg_idx].index;
+                        if target_idx >= 0 && (target_idx as usize) < values_by_config_index.len() {
+                            values_by_config_index[target_idx as usize] = Some(val);
+                        }
+                    }
+                }
+            } else {
+                for (file_idx, val) in fields.iter().copied().enumerate() {
+                    if file_idx < values_by_config_index.len() {
+                        values_by_config_index[file_idx] = Some(val);
+                    }
+                }
+            }
+
+            let row_ctx = RowContext::new(line_count, file_config, fields, values_by_config_index);
+            let mut rule_errors = Vec::new();
+            for state in file_rule_states {
+                rule_errors.extend(state.on_row(&row_ctx));
+            }
+            if !rule_errors.is_empty() {
+                result.add_record_results(rule_errors);
+                if result.records().iter().any(|r| !r.valid) {
+                    result.valid = false;
+                    if result.message.as_deref() == Some("Line is valid") {
+                        result.message = Some(String::new());
+                    }
+                }
+            }
+        }
+
+        result
+    }
+
+    fn validate_footer(
+        &self,
+        line_num: u64,
+        raw_line: &str,
+        fields: &[&str],
+        data_row_count: u64,
+        file_config: &FileConfig,
+    ) -> LineResult {
+        let Some(fc) = file_config.footer_config.as_ref() else {
+            return LineResult::new(line_num, true, Some("Footer line is valid".into()));
+        };
+
+        let mut result = LineResult::new(line_num, false, Some(String::new()));
+
+        if let Some(expected_count) = fc.expected_field_count
+            && fields.len() != expected_count
+        {
+            let msg = format!(
+                "Footer field count mismatch: expected {expected_count} field(s), found {}.",
+                fields.len()
+            );
+            result.add_record_result(Some(RecordResult::line(
+                line_num,
+                raw_line,
+                false,
+                Some(msg),
+            )));
+        }
+
+        if let Some(prefix) = fc.prefix.as_deref().filter(|p| !p.is_empty())
+            && !raw_line.starts_with(prefix)
+        {
+            let msg = format!("Footer line does not start with expected prefix '{prefix}'.");
+            result.add_record_result(Some(RecordResult::line(
+                line_num,
+                raw_line,
+                false,
+                Some(msg),
+            )));
+        }
+
+        if let Some(pattern) = fc.pattern.as_deref().filter(|p| !p.is_empty()) {
+            match Regex::new(pattern) {
+                Ok(re) => {
+                    if !re.is_match(raw_line) {
+                        let msg =
+                            format!("Footer line does not match expected pattern '{pattern}'.");
+                        result.add_record_result(Some(RecordResult::line(
+                            line_num,
+                            raw_line,
+                            false,
+                            Some(msg),
+                        )));
+                    }
+                }
+                Err(err) => {
+                    let msg = format!("Invalid footer regex pattern '{pattern}': {err}.");
+                    result.add_record_result(Some(RecordResult::line(
+                        line_num,
+                        raw_line,
+                        false,
+                        Some(msg),
+                    )));
+                }
+            }
+        }
+
+        if let Some(count_idx) = fc.record_count_field_index {
+            let expected = data_row_count
+                + u64::from(fc.count_includes_header && file_config.header_line)
+                + u64::from(fc.count_includes_footer);
+
+            if count_idx < 0 || (count_idx as usize) >= fields.len() {
+                let msg = format!(
+                    "Field 'FooterRecordCount' at index {count_idx}: Column is missing - footer has {} field(s) (expected record count {expected}).",
+                    fields.len()
+                );
+                result.add_record_result(Some(RecordResult::field(
+                    line_num,
+                    count_idx,
+                    "FooterRecordCount",
+                    "",
+                    false,
+                    Some(msg),
+                )));
+            } else {
+                let actual_raw = fields[count_idx as usize];
+                match actual_raw.trim().parse::<u64>() {
+                    Ok(actual) if actual == expected => {}
+                    Ok(actual) => {
+                        let msg = format!(
+                            "Field 'FooterRecordCount' at index {count_idx}: Footer record count {actual} does not match expected count {expected}."
+                        );
+                        result.add_record_result(Some(RecordResult::field(
+                            line_num,
+                            count_idx,
+                            "FooterRecordCount",
+                            actual_raw,
+                            false,
+                            Some(msg),
+                        )));
+                    }
+                    Err(_) => {
+                        let msg = format!(
+                            "Field 'FooterRecordCount' at index {count_idx}: Value '{actual_raw}' is not a valid non-negative integer record count (expected {expected})."
+                        );
+                        result.add_record_result(Some(RecordResult::field(
+                            line_num,
+                            count_idx,
+                            "FooterRecordCount",
+                            actual_raw,
+                            false,
+                            Some(msg),
+                        )));
+                    }
+                }
+            }
+        }
+
+        if let Some(footer_cols) = fc.fields.as_ref() {
+            for col in footer_cols {
+                if col.index < 0 || (col.index as usize) >= fields.len() {
+                    let detail = format!(
+                        "Footer column is missing - footer has {} column(s) but expects at least {}",
+                        fields.len(),
+                        col.index + 1
+                    );
+                    let msg = RuleMessageFormatter::format_error_message(
+                        col.index,
+                        &col.name,
+                        "",
+                        &detail,
+                        col.error_message.as_deref(),
+                    );
+                    result.add_record_result(Some(RecordResult::field(
+                        line_num,
+                        col.index,
+                        col.name.clone(),
+                        "",
+                        false,
+                        Some(msg),
+                    )));
+                } else {
+                    let val = fields[col.index as usize];
+                    self.validate_field(line_num, col.index, val, col, &mut result);
+                }
+            }
+        }
+
+        if result.records().iter().all(|r| r.valid) {
+            result.valid = true;
+            result.message = Some("Footer line is valid".into());
+        } else {
+            result.message = Some("Footer line is invalid".into());
+        }
+
+        result
     }
 
     fn process_fields(
@@ -598,6 +1084,16 @@ impl ValidatorService {
             }
         }
     }
+}
+
+struct PendingUnquotedRow {
+    line_num: u64,
+    raw_line: String,
+}
+
+struct PendingQuotedRow {
+    line_num: u64,
+    fields: Vec<String>,
 }
 
 struct ColumnMapping {
@@ -1376,5 +1872,135 @@ second line\"
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("headerLine: true"));
+    }
+
+    #[test]
+    fn has_footer_validates_trailer_and_excludes_from_data_lines() {
+        use crate::models::FooterConfig;
+
+        let mut cfg = FileConfig::new(
+            "ledger",
+            "|",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Amount", "decimal").with_index(1),
+            ],
+        );
+        cfg.has_footer = true;
+        cfg.footer_config = Some(FooterConfig {
+            prefix: Some("TRL|".into()),
+            pattern: Some(r"^TRL\|\d+$".into()),
+            record_count_field_index: Some(1),
+            count_includes_header: false,
+            count_includes_footer: false,
+            expected_field_count: Some(2),
+            fields: Some(vec![
+                ValidationConfig::new("Tag", "string")
+                    .with_index(0)
+                    .with_allowed_values(vec!["TRL".into()]),
+                ValidationConfig::new("Count", "int").with_index(1),
+            ]),
+        });
+
+        let (_dir, ok_path) = write_temp_csv("Id|Amount\n1|10.00\n2|20.00\nTRL|2\n");
+        let rep = ValidatorService::new()
+            .validate_file_report(&ok_path, &cfg)
+            .unwrap();
+        let stats = rep.stats.unwrap();
+        assert_eq!(stats.total_lines, 4);
+        assert_eq!(stats.data_lines, 2);
+        assert!(stats.header_valid);
+        assert!(stats.footer_valid);
+        assert_eq!(stats.invalid_lines, 0);
+        assert_eq!(stats.pass_rate, 100.0);
+
+        // Record count mismatch fails footer
+        let (_dir_bad, bad_path) = write_temp_csv("Id|Amount\n1|10.00\n2|20.00\nTRL|9\n");
+        let bad_rep = ValidatorService::new()
+            .validate_file_report(&bad_path, &cfg)
+            .unwrap();
+        let bad_stats = bad_rep.stats.unwrap();
+        assert_eq!(bad_stats.data_lines, 2);
+        assert!(bad_stats.header_valid);
+        assert!(!bad_stats.footer_valid);
+        assert_eq!(bad_stats.invalid_lines, 1);
+        assert_eq!(bad_stats.pass_rate, 100.0);
+        assert!(
+            bad_rep.lines[3].records()[0]
+                .error_message
+                .as_deref()
+                .unwrap()
+                .contains("Footer record count 9 does not match expected count 2")
+        );
+
+        // Header-only file missing required footer
+        let (_dir_miss, miss_path) = write_temp_csv("Id|Amount\n");
+        let miss_rep = ValidatorService::new()
+            .validate_file_report(&miss_path, &cfg)
+            .unwrap();
+        let miss_stats = miss_rep.stats.unwrap();
+        assert_eq!(miss_stats.data_lines, 0);
+        assert!(miss_stats.header_valid);
+        assert!(!miss_stats.footer_valid);
+        assert_eq!(miss_stats.invalid_lines, 1);
+        assert_eq!(
+            miss_rep.lines[1].message.as_deref(),
+            Some("Footer line is missing")
+        );
+
+        // count_includes_header + count_includes_footer
+        cfg.footer_config.as_mut().unwrap().count_includes_header = true;
+        cfg.footer_config.as_mut().unwrap().count_includes_footer = true;
+        let (_dir_inc, inc_path) = write_temp_csv("Id|Amount\n1|10.00\nTRL|3\n");
+        let inc_rep = ValidatorService::new()
+            .validate_file_report(&inc_path, &cfg)
+            .unwrap();
+        assert!(inc_rep.stats.unwrap().footer_valid);
+    }
+
+    #[test]
+    fn has_footer_works_with_quoted_csv_and_max_errors_truncation() {
+        use crate::models::FooterConfig;
+
+        let mut cfg = FileConfig::new(
+            "orders",
+            ",",
+            true,
+            vec![
+                ValidationConfig::new("Id", "int").with_index(0),
+                ValidationConfig::new("Note", "string").with_index(1),
+            ],
+        );
+        cfg.has_footer = true;
+        cfg.quoting = true;
+        cfg.footer_config = Some(FooterConfig {
+            prefix: Some("END,".into()),
+            record_count_field_index: Some(1),
+            ..Default::default()
+        });
+
+        let (_dir, ok_path) = write_temp_csv("Id,Note\n1,\"a, b\"\n2,\"c\"\nEND,2\n");
+        let rep = ValidatorService::new()
+            .validate_file_report(&ok_path, &cfg)
+            .unwrap();
+        let stats = rep.stats.unwrap();
+        assert_eq!(stats.data_lines, 2);
+        assert!(stats.footer_valid);
+        assert_eq!(stats.invalid_lines, 0);
+
+        // Truncated before EOF: buffered pending row must NOT be treated as footer
+        let (_dir_t, bad_path) = write_temp_csv("Id,Note\nbad1,x\nbad2,y\nbad3,z\nEND,3\n");
+        let opts = ValidationOptions {
+            max_errors: Some(1),
+            ..Default::default()
+        };
+        let trunc_rep = ValidatorService::new()
+            .validate_file_report_with_options(&bad_path, &cfg, &opts, None, None)
+            .unwrap();
+        let t_stats = trunc_rep.stats.unwrap();
+        assert!(t_stats.truncated);
+        assert_eq!(t_stats.invalid_lines, 1);
+        assert!(t_stats.footer_valid);
     }
 }

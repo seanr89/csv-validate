@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 const FULL_MONTHS: [&str; 12] = [
     "january",
@@ -117,8 +117,17 @@ pub fn is_valid_dotnet_format(format: &str) -> bool {
 /// Missing date components default to `2000-01-01` and missing time components default
 /// to `00:00:00.0000000`, matching `DateTime.TryParseExact`.
 pub fn parse_dotnet_datetime_exact(value: &str, format: &str) -> bool {
+    parse_dotnet_datetime_value(value, format).is_some()
+}
+
+/// Parses `value` strictly against a .NET custom date/time `format` string and returns
+/// the resulting [`NaiveDateTime`] on success, or `None` if parsing fails.
+///
+/// Missing date components default to `2000-01-01` and missing time components default
+/// to `00:00:00.0000000`, matching `DateTime.TryParseExact`.
+pub fn parse_dotnet_datetime_value(value: &str, format: &str) -> Option<NaiveDateTime> {
     if format.is_empty() {
-        return false;
+        return None;
     }
 
     let fmt_chars: Vec<char> = format.chars().collect();
@@ -142,29 +151,21 @@ pub fn parse_dotnet_datetime_exact(value: &str, format: &str) -> bool {
                         closed = true;
                         break;
                     }
-                    if let Some(after) = rest.strip_prefix(c) {
-                        rest = after;
-                    } else {
-                        return false;
-                    }
+                    rest = rest.strip_prefix(c)?;
                 }
                 if !closed {
-                    return false;
+                    return None;
                 }
             }
             // Escaped literal: \c
             '\\' => {
                 fi += 1;
                 if fi >= fmt_chars.len() {
-                    return false;
+                    return None;
                 }
                 let literal = fmt_chars[fi];
                 fi += 1;
-                if let Some(after) = rest.strip_prefix(literal) {
-                    rest = after;
-                } else {
-                    return false;
-                }
+                rest = rest.strip_prefix(literal)?;
             }
             // Format specifiers (grouped by repeated identical token char)
             'y' | 'M' | 'd' | 'H' | 'h' | 'm' | 's' | 'f' | 'F' | 't' | 'z' => {
@@ -174,49 +175,43 @@ pub fn parse_dotnet_datetime_exact(value: &str, format: &str) -> bool {
                 }
                 let count = fi - start;
                 if !consume_token(ch, count, &mut rest, &mut parts) {
-                    return false;
+                    return None;
                 }
             }
             'K' => {
                 fi += 1;
                 if !consume_kind_k(&mut rest) {
-                    return false;
+                    return None;
                 }
             }
             _ => {
                 fi += 1;
-                if let Some(after) = rest.strip_prefix(ch) {
-                    rest = after;
-                } else {
-                    return false;
-                }
+                rest = rest.strip_prefix(ch)?;
             }
         }
     }
 
     // DateTimeStyles.None does not allow unconsumed trailing characters.
     if !rest.is_empty() {
-        return false;
+        return None;
     }
 
     let year = parts.year.unwrap_or(2000);
     let month = parts.month.unwrap_or(1);
     let day = parts.day.unwrap_or(1);
 
-    if NaiveDate::from_ymd_opt(year, month, day).is_none() {
-        return false;
-    }
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
 
     let hour = match (parts.hour_24, parts.hour_12, parts.am_pm) {
         (Some(h24), _, Some(AmPm::Am)) => {
             if h24 >= 12 {
-                return false;
+                return None;
             }
             h24
         }
         (Some(h24), _, Some(AmPm::Pm)) => {
             if h24 < 12 {
-                return false;
+                return None;
             }
             h24
         }
@@ -249,7 +244,8 @@ pub fn parse_dotnet_datetime_exact(value: &str, format: &str) -> bool {
     let second = parts.second.unwrap_or(0);
     let nanos = parts.nanosecond.unwrap_or(0);
 
-    NaiveTime::from_hms_nano_opt(hour, minute, second, nanos).is_some()
+    let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos)?;
+    Some(NaiveDateTime::new(date, time))
 }
 
 fn consume_token(ch: char, count: usize, rest: &mut &str, parts: &mut ParsedParts) -> bool {

@@ -605,11 +605,11 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&out_valid).unwrap()).unwrap();
         assert_eq!(saved["fileType"], "edited_items");
 
-        // Invalid editor script: injects unsupported type "uuid"
+        // Invalid editor script: injects unsupported type "bogustype"
         let invalid_editor = dir.path().join("invalid-editor.sh");
         fs::write(
             &invalid_editor,
-            "#!/bin/sh\nsed 's/\"type\": \"int\"/\"type\": \"uuid\"/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+            "#!/bin/sh\nsed 's/\"type\": \"int\"/\"type\": \"bogustype\"/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
         )
         .unwrap();
         let mut perms2 = fs::metadata(&invalid_editor).unwrap().permissions();
@@ -635,7 +635,7 @@ mod tests {
         assert!(!out_invalid.exists());
         let bad_msg = String::from_utf8(diag_bad).unwrap();
         assert!(bad_msg.contains("Edited specification failed validation"));
-        assert!(bad_msg.contains("unsupported type 'uuid'"));
+        assert!(bad_msg.contains("unsupported type 'bogustype'"));
 
         // Missing editor override with cleared env
         let args_no_ed = InitSpecArgs {

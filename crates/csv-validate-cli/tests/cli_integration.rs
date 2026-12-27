@@ -662,6 +662,90 @@ fn show_spec_and_list_specs_all_work_end_to_end() {
 }
 
 #[test]
+fn headless_config_toml_overrides_default_date_formats() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec_dir = temp.path().join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(
+        spec_dir.join("Events_Spec.json"),
+        r#"{
+            "fileType": "events",
+            "delimiter": ",",
+            "headerLine": true,
+            "hasFooter": true,
+            "footerConfig": {
+                "prefix": "TRL,",
+                "recordCountFieldIndex": 1
+            },
+            "validationConfigs": [
+                { "name": "EventDate", "type": "date", "index": 0 },
+                { "name": "EventTime", "type": "datetime", "index": 1 }
+            ]
+        }"#,
+    )
+    .unwrap();
+    let csv = temp.path().join("events.csv");
+    fs::write(
+        &csv,
+        "EventDate,EventTime\n20250518,20250518 093000\nTRL,1\n",
+    )
+    .unwrap();
+
+    // Without config, default date formats reject 20250518 -> exit 1
+    let without_cfg = Command::new(bin())
+        .arg("--spec")
+        .arg("events")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .output()
+        .unwrap();
+    assert_eq!(without_cfg.status.code(), Some(1));
+
+    // With TOML config, custom default formats pass -> exit 0
+    let toml_cfg = temp.path().join("csv-validate.toml");
+    fs::write(
+        &toml_cfg,
+        "default_date_formats = [\"yyyyMMdd\"]\ndefault_datetime_formats = [\"yyyyMMdd HHmmss\"]\n",
+    )
+    .unwrap();
+    let with_cfg = Command::new(bin())
+        .arg("--spec")
+        .arg("events")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .arg("--config")
+        .arg(&toml_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(with_cfg.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&with_cfg.stdout).unwrap();
+    assert_eq!(report["stats"]["dataLines"], 1);
+    assert_eq!(report["stats"]["footerValid"], true);
+    assert_eq!(report["stats"]["invalidLines"], 0);
+
+    // Invalid default format in config exits 2 with diagnostic on stderr
+    let bad_cfg = temp.path().join("bad.toml");
+    fs::write(&bad_cfg, "default_date_formats = [\"yyyyy-MM-dd\"]\n").unwrap();
+    let bad_out = Command::new(bin())
+        .arg("--spec")
+        .arg("events")
+        .arg("--file")
+        .arg(&csv)
+        .arg("--spec-dir")
+        .arg(&spec_dir)
+        .arg("--config")
+        .arg(&bad_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("Invalid default date format"));
+}
+
+#[test]
 fn init_spec_header_only_csv_with_template_defaults_round_trips() {
     let temp = tempfile::tempdir().unwrap();
     let header_only = temp.path().join("header_only.csv");
