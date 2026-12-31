@@ -4,6 +4,10 @@ All notable changes to `csv-validate` are documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/). Merges to `main` automatically bump the workspace version and prepend a new entry using PR/commit message tags (`#major`, `#minor`, `#patch`), defaulting to `#minor` when no tag is present.
 
+## [1.0.0] - 2026-12-31
+
+- feat(release): add macOS Apple Silicon DMG releases and automated tagging (#36)
+
 ## [0.3.0] - 2026-12-27
 
 - feat(core): implement hasFooter handling, extended field rules, and cross-field validation (#13) (#35)
