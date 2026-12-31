@@ -14,9 +14,9 @@ Prefer the `makefile` targets (pure-Rust Cargo workspace, Edition 2024):
 - `make run-gui` — launch the desktop `egui` GUI (`cargo run -p csv-validate-gui`)
 - `make bundle-macos` — build and smoke-test `dist/CSV Validate.app` via `./scripts/bundle-macos.sh`
 - `make bundle-macos-dmg` — build `dist/CSV Validate.app` and `.dmg` installer via `./scripts/bundle-macos.sh --dmg`
-- `make install-macos` — build and install `CSV Validate.app` directly into `$(INSTALL_DIR)` (default `/Applications`; override with `INSTALL_DIR="$HOME/Applications"`, `MACOS_ARCH=universal`, `LAUNCH=1`) via `./scripts/install-macos.sh`
-- `make update-macos` — gracefully quit any running instance, rebuild, atomically swap `CSV Validate.app`, refresh LaunchServices, and verify via `--smoke-test`
-- `make uninstall-macos` — quit any running instance and remove `CSV Validate.app` from `$(INSTALL_DIR)`
+- `make install-macos` — build and install `CSV Validate.app` directly into `$(INSTALL_DIR)` (default `~/Applications`; override with `INSTALL_DIR=/Applications`, `MACOS_ARCH=universal`, `LAUNCH=1` / `RELAUNCH=1`) via `./scripts/install-macos.sh`
+- `make update-macos` — gracefully quit any running instance, rebuild, atomically swap `CSV Validate.app` (auto-detects `~/Applications` then `/Applications` unless `INSTALL_DIR` is overridden), refresh LaunchServices, and verify via `--smoke-test`
+- `make uninstall-macos` — quit any running instance and remove `CSV Validate.app` (auto-detects `~/Applications` then `/Applications` unless `INSTALL_DIR` is overridden)
 
 Targeted test execution:
 

@@ -129,8 +129,12 @@ PLIST
 
 plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
 
-# Ad-hoc sign so Gatekeeper allows local launches (use a Developer ID for distribution).
-if command -v codesign >/dev/null 2>&1; then
+# Sign with Developer ID when configured; otherwise ad-hoc sign for local launches.
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  echo "==> Signing $APP_DIR with Developer ID identity"
+  codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_DIR"
+  codesign --verify --deep --strict "$APP_DIR"
+elif command -v codesign >/dev/null 2>&1; then
   echo "==> Ad-hoc signing $APP_DIR"
   codesign --force --deep --sign - "$APP_DIR"
   codesign --verify --deep --strict "$APP_DIR"
@@ -179,6 +183,23 @@ if [[ $MAKE_DMG -eq 1 ]]; then
 
   hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
   hdiutil verify "$DMG" >/dev/null
+
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    echo "==> Signing $DMG with Developer ID identity"
+    codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG"
+    codesign --verify --verbose=2 "$DMG"
+
+    if [[ -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+      echo "==> Notarizing $DMG"
+      xcrun notarytool submit "$DMG" \
+        --apple-id "$APPLE_ID" \
+        --password "$APPLE_PASSWORD" \
+        --team-id "$APPLE_TEAM_ID" \
+        --wait
+      xcrun stapler staple "$DMG"
+      xcrun stapler validate "$DMG"
+    fi
+  fi
 fi
 
 echo "==> Done: $APP_DIR"

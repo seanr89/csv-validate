@@ -33,12 +33,12 @@ Ensure Rust (`cargo`, `rustc`, `clippy`, `rustfmt`) is installed and available o
 | `make lint` | Lint | Checks `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` |
 | `make bundle-macos` | Package | Packages `dist/CSV Validate.app` with embedded `specifications/` and runs `--smoke-test` |
 | `make bundle-macos-dmg` | Package DMG | Packages `dist/CSV Validate.app` and creates a verified `.dmg` installer |
-| `make install-macos` | Install | Builds and installs `CSV Validate.app` directly into `$(INSTALL_DIR)` (`/Applications`) |
-| `make update-macos` | Update | Quits any running app, rebuilds, and atomically updates `CSV Validate.app` in `$(INSTALL_DIR)` |
-| `make uninstall-macos` | Uninstall | Quits any running app and removes `CSV Validate.app` from `$(INSTALL_DIR)` |
+| `make install-macos` | Install | Builds and installs `CSV Validate.app` into `$(INSTALL_DIR)` (defaults to `~/Applications`) |
+| `make update-macos` | Update | Quits any running app, rebuilds, and atomically updates `CSV Validate.app` (auto-detects `~/Applications` then `/Applications`) |
+| `make uninstall-macos` | Uninstall | Quits any running app and removes `CSV Validate.app` (auto-detects `~/Applications` then `/Applications`) |
 | `make coverage` | Coverage | Generates HTML coverage report in `target/llvm-cov/html` via `cargo-llvm-cov` |
 
-> **macOS Direct Install Overrides:** Override `INSTALL_DIR="$HOME/Applications"` (no `sudo` required), `MACOS_ARCH=universal`, or `LAUNCH=1` on `make install-macos` / `make update-macos`. `scripts/install-macos.sh` handles permission checks, graceful `osascript` quit (`TERM`/`KILL` fallback), atomic `ditto` staging/rollback, LaunchServices refresh, and post-install `--smoke-test` verification.
+> **macOS Direct Install Overrides:** Defaults to `~/Applications` on fresh installs (no `sudo` required) and auto-detects `~/Applications` then `/Applications` on `update-macos` / `uninstall-macos`. Override with `INSTALL_DIR=/Applications`, `MACOS_ARCH=universal`, or `LAUNCH=1` / `RELAUNCH=1`. `scripts/install-macos.sh` handles permission checks, graceful `osascript` quit (`TERM`/`KILL` fallback), atomic `ditto` staging/rollback, LaunchServices refresh, and post-install `--smoke-test` verification.
 
 ### Targeted Test Execution
 

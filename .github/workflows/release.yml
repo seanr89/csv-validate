@@ -4,7 +4,23 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_call:
+    inputs:
+      tag_ref:
+        description: 'Git tag ref to checkout and release (e.g. v0.4.0)'
+        required: false
+        type: string
   workflow_dispatch:
+    inputs:
+      tag_ref:
+        description: 'Git tag or ref to checkout (e.g. v0.4.0); defaults to current branch'
+        required: false
+        type: string
+      publish_release:
+        description: 'Create/update the GitHub Release (off = build & upload artifact only)'
+        required: false
+        default: false
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,14 +36,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_ref || github.ref }}
 
       - name: Extract workspace version & verify tag
         id: meta
+        env:
+          INPUT_TAG_REF: ${{ inputs.tag_ref }}
         run: |
-          VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')"
+          VERSION="$(python3 -c "import pathlib, sys; sys.path.insert(0, 'scripts'); import bump_version; print(bump_version.read_workspace_version(pathlib.Path('Cargo.toml').read_text(encoding='utf-8')))")"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "${{ github.ref }}" == refs/tags/v* && "${{ github.ref_name }}" != "v$VERSION" ]]; then
-            echo "Tag '${{ github.ref_name }}' does not match Cargo.toml workspace version 'v$VERSION'." >&2
+          EFFECTIVE_REF="${INPUT_TAG_REF:-$GITHUB_REF}"
+          NORMALIZED_REF="${EFFECTIVE_REF#refs/tags/}"
+          if [[ "$NORMALIZED_REF" == v* && "$NORMALIZED_REF" != "v$VERSION" ]]; then
+            echo "Tag '$NORMALIZED_REF' does not match Cargo.toml workspace version 'v$VERSION'." >&2
             exit 1
           fi
 
@@ -61,20 +83,25 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-  package-macos:
-    name: Test Package macOS Universal (.dmg & CLI)
+      - name: Run versioning script unit tests
+        run: python3 -m unittest -v scripts/test_bump_version.py
+
+  release-macos:
+    name: macOS Apple Silicon DMG
     needs: [verify]
     runs-on: macos-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_ref || github.ref }}
 
-      - name: Setup Rust (arm64 & x64)
+      - name: Setup Rust (arm64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Cache Cargo artifacts
         uses: actions/cache@v4
@@ -85,41 +112,161 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-release-macos-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-release-macos-arm64-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Test bundle universal macOS App & DMG
-        run: ./scripts/bundle-macos.sh --arch universal --dmg
+      - name: Configure Optional Apple Code Signing
+        id: apple_signing
+        shell: bash
+        env:
+          RAW_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+
+          TRIMMED_CERT="$(printf '%s' "${RAW_APPLE_CERTIFICATE:-}" | tr -d '[:space:]')"
+          if [[ -z "$TRIMMED_CERT" ]]; then
+            echo "::notice::APPLE_CERTIFICATE is not set; proceeding with ad-hoc signed macOS DMG build."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! printf '%s' "$TRIMMED_CERT" | base64 --decode >/dev/null 2>&1; then
+            echo "::error::APPLE_CERTIFICATE is set but is not valid base64-encoded data. Re-export your Developer ID .p12 certificate and base64-encode it cleanly."
+            exit 1
+          fi
+
+          if [[ -z "${RAW_APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+            echo "::error::APPLE_CERTIFICATE is set but APPLE_CERTIFICATE_PASSWORD is empty. Set APPLE_CERTIFICATE_PASSWORD to the password used when exporting the .p12 certificate."
+            exit 1
+          fi
+
+          if [[ -z "${RAW_APPLE_SIGNING_IDENTITY:-}" ]]; then
+            echo "::error::APPLE_CERTIFICATE is set but APPLE_SIGNING_IDENTITY is empty. Set APPLE_SIGNING_IDENTITY to your Developer ID Application certificate name."
+            exit 1
+          fi
+
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+          printf '%s' "$TRIMMED_CERT" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            [[ -n "$line" ]] && EXISTING_KEYCHAINS+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+
+          security import "$CERT_PATH" -P "$RAW_APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null
+          rm -f "$CERT_PATH"
+
+          export_env() {
+            local key="$1"
+            local val="$2"
+            local delim
+            delim="EOF_$(openssl rand -hex 8)"
+            {
+              printf '%s<<%s\n' "$key" "$delim"
+              printf '%s\n' "$val"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_ENV"
+          }
+
+          export_env "APPLE_SIGNING_IDENTITY" "$RAW_APPLE_SIGNING_IDENTITY"
+
+          for pair in \
+            "APPLE_ID:${RAW_APPLE_ID:-}" \
+            "APPLE_PASSWORD:${RAW_APPLE_PASSWORD:-}" \
+            "APPLE_TEAM_ID:${RAW_APPLE_TEAM_ID:-}"
+          do
+            key="${pair%%:*}"
+            val="${pair#*:}"
+            if [[ -n "$val" ]]; then
+              export_env "$key" "$val"
+            fi
+          done
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Apple Silicon macOS App & DMG
+        run: ./scripts/bundle-macos.sh --arch arm64 --dmg
 
       - name: Verify macOS Bundle & DMG
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           test -s "dist/CSV Validate.app/Contents/Resources/AppIcon.icns"
           plutil -lint "dist/CSV Validate.app/Contents/Info.plist"
           codesign --verify --deep --strict "dist/CSV Validate.app"
           "dist/CSV Validate.app/Contents/MacOS/csv-validate-gui" --smoke-test | grep -q '"fileType"'
-          DMG_PATH="$(ls dist/csv-validate-*-macos-universal.dmg | head -n 1)"
+          DMG_PATH="dist/csv-validate-${VERSION}-macos-arm64.dmg"
           test -s "$DMG_PATH"
           hdiutil verify "$DMG_PATH"
 
-      - name: Build & smoke-test universal macOS CLI
+      - name: Stage macOS DMG & SHA-256 Checksum
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          cargo build --release -p csv-validate-cli --target aarch64-apple-darwin
-          cargo build --release -p csv-validate-cli --target x86_64-apple-darwin
+          set -euo pipefail
+          rm -rf dist-dmg
+          mkdir -p dist-dmg
+          cp "dist/csv-validate-${VERSION}-macos-arm64.dmg" dist-dmg/
+          (
+            cd dist-dmg
+            for file in *.dmg; do
+              shasum -a 256 "$file" > "${file}.sha256"
+            done
+            shasum -a 256 -c *.sha256
+          )
+          ls -lh dist-dmg/
 
-          STAGE_NAME="csv-validate-${VERSION}-macos-universal-cli"
-          STAGE_DIR="dist/stage/$STAGE_NAME"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
+      - name: Upload macOS DMG Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: csv-validate-macOS-arm64-DMG
+          path: dist-dmg/
+          if-no-files-found: error
 
-          lipo -create \
-            -output "$STAGE_DIR/csv-validate" \
-            "target/aarch64-apple-darwin/release/csv-validate" \
-            "target/x86_64-apple-darwin/release/csv-validate"
-          chmod +x "$STAGE_DIR/csv-validate"
+      - name: Publish GitHub Release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: v${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          BODY_FILE="$RUNNER_TEMP/release-body.md"
+          cat > "$BODY_FILE" <<EOF
+          ### macOS Installation & Updating (Apple Silicon)
+          1. Download \`csv-validate-${VERSION}-macos-arm64.dmg\` below.
+          2. Optional: verify the download with \`shasum -a 256 -c csv-validate-*.dmg.sha256\`.
+          3. Open the \`.dmg\` and drag **CSV Validate.app** into **Applications** (choose **Replace** when updating an existing installation).
 
-          cp -R specifications "$STAGE_DIR/specifications"
-          cp README.md "$STAGE_DIR/README.md"
+          > **Unsigned build note:** If macOS Gatekeeper blocks the first launch because signing/notarization secrets are not configured, right-click **CSV Validate.app** → **Open**, or run:
+          > \`\`\`bash
+          > xattr -cr "/Applications/CSV Validate.app"
+          > \`\`\`
+          EOF
 
-          "$STAGE_DIR/csv-validate" --version
-          "$STAGE_DIR/csv-validate" --list-specs --spec-dir "$STAGE_DIR/specifications" | grep -q '"fileType"'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-dmg/*.dmg dist-dmg/*.sha256 --clobber
+          else
+            gh release create "$TAG" dist-dmg/*.dmg dist-dmg/*.sha256 \
+              --title "CSV Validate $TAG" \
+              --notes "$(cat "$BODY_FILE")" \
+              --generate-notes
+          fi
+
+      - name: Cleanup Temporary Apple Signing Keychain
+        if: always() && steps.apple_signing.outputs.enabled == 'true'
+        run: security delete-keychain "${{ steps.apple_signing.outputs.keychain_path }}" || true

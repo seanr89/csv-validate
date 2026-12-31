@@ -132,6 +132,11 @@ def prepend_changelog(
     if not bullets:
         bullets = [f"- Release v{new_version}"]
 
+    if re.search(rf"(?m)^## \[{re.escape(new_version)}\]", changelog_text):
+        raise ValueError(
+            f"CHANGELOG.md already contains an entry for version {new_version}."
+        )
+
     new_section = f"## [{new_version}] - {release_date}\n\n" + "\n".join(bullets) + "\n"
 
     heading_match = re.search(r"(?m)^##\s+", changelog_text)
@@ -169,6 +174,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Full commit or PR message text scanned for #major/#minor/#patch tags.",
     )
     parser.add_argument(
+        "--bump",
+        choices=BUMP_PRECEDENCE,
+        default=None,
+        help="Override SemVer bump level instead of scanning --message.",
+    )
+    parser.add_argument(
+        "--version",
+        default=None,
+        help="Explicit strict MAJOR.MINOR.PATCH version override.",
+    )
+    parser.add_argument(
         "--entry",
         dest="entries",
         action="append",
@@ -203,8 +219,24 @@ def main(argv: list[str] | None = None) -> int:
 
     cargo_toml_text = cargo_toml_path.read_text(encoding="utf-8")
     old_version = read_workspace_version(cargo_toml_text)
-    bump_kind = detect_bump(args.message)
-    new_version = bump_semver(old_version, bump_kind)
+    if args.version is not None:
+        explicit_version = args.version.strip()
+        if not SEMVER_PATTERN.match(explicit_version):
+            raise ValueError(
+                f"Invalid semantic version: {args.version!r} (expected MAJOR.MINOR.PATCH)"
+            )
+        if explicit_version == old_version:
+            raise ValueError(
+                f"Explicit version {explicit_version!r} matches current workspace version."
+            )
+        bump_kind = "explicit"
+        new_version = explicit_version
+    elif args.bump is not None:
+        bump_kind = args.bump
+        new_version = bump_semver(old_version, bump_kind)
+    else:
+        bump_kind = detect_bump(args.message)
+        new_version = bump_semver(old_version, bump_kind)
     tag = f"v{new_version}"
 
     entries = list(args.entries)

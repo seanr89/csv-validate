@@ -5,7 +5,7 @@
 # Usage:
 #   scripts/install-macos.sh [install|update|uninstall] [--install-dir <dir>] [--arch arm64|x64|universal] [--no-build] [--launch]
 #
-# Defaults: action=install, --install-dir /Applications (or $INSTALL_DIR).
+# Defaults: action=install, --install-dir ~/Applications (or $INSTALL_DIR); update/uninstall auto-detect ~/Applications then /Applications unless overridden.
 set -euo pipefail
 
 export PATH="$PATH:$HOME/.cargo/bin"
@@ -19,7 +19,12 @@ BIN_NAME="csv-validate-gui"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 ACTION="install"
-INSTALL_DIR="${INSTALL_DIR:-/Applications}"
+INSTALL_DIR_EXPLICIT=0
+if [[ -n "${INSTALL_DIR:-}" ]]; then
+  INSTALL_DIR_EXPLICIT=1
+else
+  INSTALL_DIR="$HOME/Applications"
+fi
 ARCH=""
 NO_BUILD=0
 LAUNCH=0
@@ -46,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --install-dir)
       [[ $# -ge 2 ]] || { echo "Missing value for --install-dir" >&2; exit 2; }
       INSTALL_DIR="$2"
+      INSTALL_DIR_EXPLICIT=1
       shift 2
       ;;
     --arch)
@@ -78,6 +84,16 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ ( "$ACTION" == "update" || "$ACTION" == "uninstall" ) && $INSTALL_DIR_EXPLICIT -eq 0 ]]; then
+  if [[ -d "$HOME/Applications/$APP_NAME.app" ]]; then
+    INSTALL_DIR="$HOME/Applications"
+  elif [[ -d "/Applications/$APP_NAME.app" ]]; then
+    INSTALL_DIR="/Applications"
+  else
+    INSTALL_DIR="$HOME/Applications"
+  fi
+fi
+
 # Expand leading ~/ when passed unexpanded via Makefile or quoted argument.
 if [[ "$INSTALL_DIR" == "~" ]]; then
   INSTALL_DIR="$HOME"
@@ -93,7 +109,7 @@ SRC_APP="$REPO_ROOT/dist/$APP_NAME.app"
 print_permission_guidance() {
   echo "Insufficient permissions to modify '$1'." >&2
   echo "Either re-run with elevated privileges or install into your user Applications folder:" >&2
-  echo "  sudo make ${ACTION}-macos" >&2
+  echo "  sudo make ${ACTION}-macos INSTALL_DIR=/Applications" >&2
   echo "  make ${ACTION}-macos INSTALL_DIR=\"\$HOME/Applications\"" >&2
 }
 

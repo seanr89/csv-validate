@@ -1,8 +1,13 @@
 .DEFAULT_GOAL := help
 
-INSTALL_DIR ?= /Applications
+INSTALL_DIR ?= $(HOME)/Applications
+INSTALL_DIR_ORIGIN := $(origin INSTALL_DIR)
 MACOS_ARCH ?=
 LAUNCH ?=
+RELAUNCH ?=
+
+INSTALL_DIR_FLAG := $(if $(filter command line environment environment override,$(INSTALL_DIR_ORIGIN)),--install-dir "$(INSTALL_DIR)")
+LAUNCH_FLAG := $(if $(filter 1 true,$(LAUNCH) $(RELAUNCH)),--launch)
 
 .PHONY: help build release run run-gui test run-tests all-tests lint coverage bundle-macos bundle-macos-dmg install-macos update-macos uninstall-macos clean
 
@@ -41,14 +46,14 @@ bundle-macos: ## Create a standalone macOS .app bundle
 bundle-macos-dmg: ## Create a standalone macOS .app bundle and .dmg installer
 	@./scripts/bundle-macos.sh --dmg
 
-install-macos: ## Build and install CSV Validate.app into $(INSTALL_DIR)
-	@./scripts/install-macos.sh install --install-dir "$(INSTALL_DIR)" $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(if $(LAUNCH),--launch)
+install-macos: ## Build and install CSV Validate.app into $(INSTALL_DIR) (defaults to ~/Applications)
+	@./scripts/install-macos.sh install --install-dir "$(INSTALL_DIR)" $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(LAUNCH_FLAG)
 
-update-macos: ## Quit running app, rebuild, and atomically update CSV Validate.app in $(INSTALL_DIR)
-	@./scripts/install-macos.sh update --install-dir "$(INSTALL_DIR)" $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(if $(LAUNCH),--launch)
+update-macos: ## Quit running app, rebuild, and atomically update CSV Validate.app (auto-detects ~/Applications or /Applications)
+	@./scripts/install-macos.sh update $(INSTALL_DIR_FLAG) $(if $(MACOS_ARCH),--arch "$(MACOS_ARCH)") $(LAUNCH_FLAG)
 
-uninstall-macos: ## Quit running app and remove CSV Validate.app from $(INSTALL_DIR)
-	@./scripts/install-macos.sh uninstall --install-dir "$(INSTALL_DIR)"
+uninstall-macos: ## Quit running app and remove CSV Validate.app (auto-detects ~/Applications or /Applications)
+	@./scripts/install-macos.sh uninstall $(INSTALL_DIR_FLAG)
 
 clean: ## Clean Cargo and bundle build artifacts
 	@cargo clean
