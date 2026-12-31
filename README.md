@@ -22,6 +22,31 @@ High-performance, pure-Rust tooling to validate delimited files (CSV, TSV, pipe-
 
 ---
 
+## Download & Install (macOS Release DMG)
+
+Pre-built **Apple Silicon (`aarch64` / M1–M4) macOS `.dmg`** installers are produced by the [Release](.github/workflows/release.yml) GitHub Actions workflow:
+
+- **From GitHub Releases (recommended):** Open the latest release on the repository's **Releases** page and download `csv-validate-<version>-macos-arm64.dmg` (and optionally its `.sha256` checksum).
+- **From GitHub Actions artifacts (manual / pre-release builds):** Run **Release** via `workflow_dispatch` and download the `csv-validate-macOS-arm64-DMG` workflow artifact.
+
+> **Note:** CI builds and publishes Apple Silicon (`aarch64-apple-darwin`) `.dmg` installers only.
+
+### Installing or Updating on Another Mac
+
+1. Download `csv-validate-<version>-macos-arm64.dmg` (and optionally verify it):
+   ```bash
+   shasum -a 256 -c csv-validate-*.dmg.sha256
+   ```
+2. Open the `.dmg` and drag **CSV Validate.app** into **Applications** (choose **Replace** when updating an existing installation).
+3. **Unsigned build note:** Until Apple code-signing and notarization secrets are configured in the repository, macOS Gatekeeper may block the first launch. Right-click **CSV Validate.app** → **Open**, or clear the quarantine attribute:
+   ```bash
+   xattr -cr "/Applications/CSV Validate.app"
+   ```
+
+> **Maintainer note (code signing & notarization):** `.github/workflows/release.yml` automatically uses the following optional GitHub Actions secrets when present and falls back to ad-hoc signed builds when omitted: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`.
+
+---
+
 ## Build and Run Instructions
 
 ### 1. Interactive Terminal CLI
@@ -53,32 +78,35 @@ make run-gui
 cargo run -p csv-validate-gui
 ```
 
-### 4. Standalone macOS Bundle (`.app` / `.dmg`)
-Packages a self-contained universal or host-architecture `.app` bundle embedding `specifications/*.json` and `AppIcon.icns` (generated from `assets/icon-1024.png` via `scripts/generate-icons.sh`) inside `Contents/Resources/` with ad-hoc signing and zero external runtime dependencies. Passing `--dmg` builds a verified `.dmg` installer containing `CSV Validate.app`, a custom volume icon, and an `/Applications` drag-to-install link:
+### 4. Standalone macOS Bundle & Local Installation (`.app` / `.dmg`)
+Packages a self-contained Apple Silicon, Intel, or universal `.app` bundle embedding `specifications/*.json` and `AppIcon.icns` (generated from `assets/icon-1024.png` via `scripts/generate-icons.sh`) inside `Contents/Resources/` with ad-hoc signing (or Developer ID signing/notarization when `APPLE_SIGNING_IDENTITY` and notarization env vars are set) and zero external runtime dependencies. Passing `--dmg` builds a verified `.dmg` installer containing `CSV Validate.app`, a custom volume icon, and an `/Applications` drag-to-install link:
 ```bash
 make bundle-macos
 # Or build the .app + .dmg installer:
 make bundle-macos-dmg
-# Or build a universal .app + .dmg:
+# Or build an Apple Silicon / universal .app + .dmg:
+./scripts/bundle-macos.sh --arch arm64 --dmg
 ./scripts/bundle-macos.sh --arch universal --dmg
 # Generated at dist/CSV Validate.app (and dist/csv-validate-<version>-macos-<arch>.dmg)
 ```
 
-Or install, atomically update, and uninstall `/Applications/CSV Validate.app` directly from the terminal (no DMG mounting or Finder drag-and-drop required):
+Or install, atomically update, and uninstall `CSV Validate.app` directly from the terminal (no DMG mounting or Finder drag-and-drop required):
 ```bash
-# Build and install directly into /Applications (or pass INSTALL_DIR="$HOME/Applications" without sudo)
+# Build and install directly into ~/Applications (no sudo required; or pass INSTALL_DIR=/Applications)
 make install-macos
 
-# Quit any running instance, rebuild, and atomically replace the installed app
+# Quit any running instance, rebuild, and atomically replace an existing install
+# (auto-detects ~/Applications then /Applications unless INSTALL_DIR is specified)
 make update-macos
 
-# Install a universal build and launch immediately
+# Install a universal build and launch immediately (LAUNCH=1 or RELAUNCH=1)
 make install-macos MACOS_ARCH=universal LAUNCH=1
+make update-macos RELAUNCH=1
 
-# Remove the installed app
+# Remove the installed app (auto-detects ~/Applications then /Applications unless INSTALL_DIR is specified)
 make uninstall-macos
 ```
-`scripts/install-macos.sh` checks write permissions upfront (guiding toward `sudo` or `INSTALL_DIR="$HOME/Applications"`), gracefully quits any running instance of the target bundle, performs an atomic `ditto` swap with automatic rollback on failure, clears quarantine attributes, verifies the ad-hoc code signature and `--smoke-test`, and refreshes LaunchServices so Spotlight and the Dock pick up updated metadata and icons.
+`scripts/install-macos.sh` defaults to `~/Applications` on fresh installs, auto-detects existing installs in `~/Applications` then `/Applications` on `update`/`uninstall`, checks write permissions upfront (guiding toward `sudo make ... INSTALL_DIR=/Applications` or `INSTALL_DIR="$HOME/Applications"`), gracefully quits any running instance of the target bundle, performs an atomic `ditto` swap with automatic rollback on failure, clears quarantine attributes, verifies the code signature and `--smoke-test`, and refreshes LaunchServices so Spotlight and the Dock pick up updated metadata and icons.
 
 ---
 
@@ -120,6 +148,7 @@ On every merge to `main`, `.github/workflows/version.yml` runs `scripts/bump_ver
 1. Bump the workspace version in `Cargo.toml` and matching workspace entries in `Cargo.lock`.
 2. Prepend a new dated release section to `CHANGELOG.md`.
 3. Commit the update with `[skip ci]` and push an annotated `vX.Y.Z` tag.
+4. Automatically chain into `.github/workflows/release.yml` via `workflow_call` to run verification checks, build the Apple Silicon `.dmg` + `.sha256`, upload the workflow artifact (`csv-validate-macOS-arm64-DMG`), and publish the GitHub Release.
 
 Control the bump level by including a hashtag in the PR/commit message (case-insensitive; precedence `#major` > `#minor` > `#patch`):
 
@@ -131,4 +160,6 @@ Control the bump level by including a hashtag in the PR/commit message (case-ins
 
 When no tag is present, merges default to a **`minor`** bump.
 
-> **Note:** Tags pushed using the default `GITHUB_TOKEN` do not automatically trigger `on: push: tags:` workflows (such as `.github/workflows/release.yml`). Trigger `release.yml` via `workflow_dispatch` or configure a PAT/GitHub App token if automatic tag-triggered runs are desired.
+You can also trigger either workflow manually via `workflow_dispatch`:
+- **Auto Version & Changelog (`version.yml`):** Override the bump level with `bump` (`auto`, `patch`, `minor`, `major`) or specify an explicit `version` (e.g. `1.2.0`).
+- **Release (`release.yml`):** Specify a `tag_ref` (e.g. `v0.4.0`) and toggle `publish_release` (off by default to build and upload the `.dmg` artifact only).

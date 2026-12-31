@@ -87,13 +87,14 @@ make bundle-macos
 make bundle-macos-dmg
 ./scripts/bundle-macos.sh --arch universal --dmg
 
-# Install, atomically update, or uninstall directly in $(INSTALL_DIR) (default: /Applications)
+# Install, atomically update, or uninstall directly (defaults to ~/Applications; update/uninstall auto-detect ~/Applications then /Applications)
 make install-macos
 make update-macos
 make uninstall-macos
 
-# Optional overrides (no sudo needed with ~/Applications):
-make install-macos INSTALL_DIR="$HOME/Applications" MACOS_ARCH=universal LAUNCH=1
+# Optional overrides:
+make install-macos INSTALL_DIR=/Applications MACOS_ARCH=universal LAUNCH=1
+make update-macos RELAUNCH=1
 
 # Isolated lifecycle verification without modifying /Applications:
 TMP_APPS="$(mktemp -d)"

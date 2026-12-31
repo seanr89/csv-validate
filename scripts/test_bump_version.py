@@ -124,6 +124,15 @@ class TestFileUpdates(unittest.TestCase):
         self.assertIn(expected_new, updated)
         self.assertTrue(updated.startswith("# Changelog\n\nIntro paragraph.\n\n## [0.2.0]"))
 
+    def test_prepend_changelog_rejects_duplicate_version(self) -> None:
+        existing = (
+            "# Changelog\n\n"
+            "## [0.2.0] - 2026-12-24\n\n"
+            "- Already released\n"
+        )
+        with self.assertRaises(ValueError):
+            bump_version.prepend_changelog(existing, "0.2.0", "2026-12-25", ["Duplicate"])
+
 
 class TestCliEndToEnd(unittest.TestCase):
     def test_cli_updates_temp_repo_and_writes_github_output(self) -> None:
@@ -174,6 +183,84 @@ class TestCliEndToEnd(unittest.TestCase):
                 gh_out.read_text(encoding="utf-8"),
                 "old_version=0.1.0\nnew_version=0.1.1\nbump_kind=patch\ntag=v0.1.1\n",
             )
+
+    def test_cli_bump_override_and_explicit_version(self) -> None:
+        script = pathlib.Path(__file__).resolve().parent / "bump_version.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "0.3.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "csv-validate-core"\nversion = "0.3.0"\n',
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [0.3.0] - 2026-12-27\n\n- Existing\n",
+                encoding="utf-8",
+            )
+
+            # --bump patch overrides #major in --message
+            res_bump = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--repo-root",
+                    str(root),
+                    "--message",
+                    "feat!: big change #major",
+                    "--bump",
+                    "patch",
+                    "--date",
+                    "2026-12-28",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("bump_kind=patch", res_bump.stdout)
+            self.assertIn("new_version=0.3.1", res_bump.stdout)
+            self.assertIn('version = "0.3.1"', (root / "Cargo.toml").read_text(encoding="utf-8"))
+
+            # --version sets an explicit version
+            res_ver = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--repo-root",
+                    str(root),
+                    "--version",
+                    "2.5.0",
+                    "--entry",
+                    "Explicit release",
+                    "--date",
+                    "2026-12-29",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("bump_kind=explicit", res_ver.stdout)
+            self.assertIn("new_version=2.5.0", res_ver.stdout)
+            self.assertIn("tag=v2.5.0", res_ver.stdout)
+            self.assertIn('version = "2.5.0"', (root / "Cargo.toml").read_text(encoding="utf-8"))
+
+            # Invalid explicit versions and equal-to-current fail non-zero
+            for bad_ver in ("v2.5.0", "1.2", "2.5.0"):
+                res_bad = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script),
+                        "--repo-root",
+                        str(root),
+                        "--version",
+                        bad_ver,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res_bad.returncode, 0)
 
 
 if __name__ == "__main__":
